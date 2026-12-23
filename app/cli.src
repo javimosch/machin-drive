@@ -1,0 +1,249 @@
+// cli.src — the agent-first command surface of machin-drive.
+//
+// Same binary, two faces: a verb runs before any GUI init; bare invocation
+// opens the window (when it exists). Output contract: JSON on stdout,
+// typed errors, semantic exit codes — stderr for diagnostics only.
+
+var VERSION = "0.1.0"
+
+func emit_error(code, etype, message, recoverable, suggestions) {
+    println("{\"ok\":false,\"error\":{\"code\":" + str(code) +
+        ",\"type\":" + json(etype) + ",\"message\":" + json(message) +
+        ",\"recoverable\":" + json(recoverable) + ",\"suggestions\":" + suggestions + "}}")
+    exit(code)
+}
+
+func cli_flagval(a, x) {
+    i := 2
+    while i < len(a) {
+        if a[i] == x && i + 1 < len(a) { return a[i + 1] }
+        i = i + 1
+    }
+    return ""
+}
+
+func cli_hasflag(a, x) {
+    i := 2
+    while i < len(a) {
+        if a[i] == x { return 1 }
+        i = i + 1
+    }
+    return 0
+}
+
+func cli_positional(a, n) {
+    found := 0
+    i := 2
+    while i < len(a) {
+        if has_prefix(a[i], "-") == false {
+            if found == n { return a[i] }
+            found = found + 1
+        } else {
+            // value-flags consume the next token; boolean flags do not —
+            // otherwise a value would be mistaken for a positional
+            if a[i] != "--password-stdin" { i = i + 1 }
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+// must_config loads the config or dies with a typed error — every verb
+// but login needs a signed-in session.
+func must_config() (c) {
+    c = drive_load_config()
+    if c.server == "" || c.token == "" {
+        emit_error(80, "not_signed_in", "not signed in — run machin-drive login first", false,
+            "[\"machin-drive login --server http://127.0.0.1:4530 --email you@example.org --password-stdin\"]")
+    }
+    return
+}
+
+// fail_err turns an engine error sentence into the typed-error shape.
+func fail_err(err) {
+    if index(err, "sign-in has expired") >= 0 {
+        emit_error(81, "auth_expired", err, true, "[\"machin-drive login --server <url> --email <you> --password-stdin\"]")
+    }
+    if index(err, "could not reach") >= 0 {
+        emit_error(100, "unreachable", err, true, "[]")
+    }
+    emit_error(110, "drive_error", err, false, "[]")
+}
+
+// --- verbs -----------------------------------------------------------------
+
+// login --server <url> --email <e> [--password <p> | --password-stdin]
+func cmd_login(a) {
+    server := cli_flagval(a, "--server")
+    email := cli_flagval(a, "--email")
+    password := cli_flagval(a, "--password")
+    if cli_hasflag(a, "--password-stdin") == 1 {
+        password = trim(read_file("/dev/stdin"))
+    }
+    if server == "" || email == "" {
+        emit_error(82, "validation_error", "login needs --server and --email", false,
+            "[\"machin-drive login --server http://127.0.0.1:4530 --email you@example.org --password-stdin\"]")
+    }
+    if password == "" {
+        emit_error(82, "validation_error", "no password — use --password or --password-stdin", false, "[]")
+    }
+    // trailing slash would double every path join downstream
+    if has_suffix(server, "/") { server = substr(server, 0, len(server) - 1) }
+    tok, refresh, err := drive_login(server, email, password)
+    if err != "" {
+        emit_error(83, "login_failed", err, true, "[]")
+    }
+    c := DriveConfig{server: server, email: email, token: tok, refresh_token: refresh}
+    if drive_save_config(c) != 0 {
+        emit_error(110, "config_error", "signed in, but the config could not be written — nothing was saved", false, "[]")
+    }
+    println("{\"ok\":true,\"command\":\"login\",\"server\":" + json(server) +
+        ",\"email\":" + json(email) + ",\"drive\":" + json(drive_key(c)) + "}")
+    exit(0)
+}
+
+// ls [path] — default /
+func cmd_ls(a) {
+    c := must_config()
+    path := cli_positional(a, 0)
+    if path == "" { path = "/" }
+    v, err := drive_op_ls(c, path)
+    if err != "" { fail_err(err) }
+    // pass the domain's entries through verbatim — the shape is its contract
+    entries, e := json_get(v, ".entries")
+    if e != "" { entries = "[]" }
+    println("{\"ok\":true,\"command\":\"ls\",\"path\":" + json(path) +
+        ",\"count\":" + json_field(v, ".count") + ",\"entries\":" + entries + "}")
+    exit(0)
+}
+
+// up <local-file> [drive-path] — drive-path may be a folder (/Documents/)
+// or a full target (/Documents/report.pdf); a bare file means / + its name.
+func cmd_up(a) {
+    c := must_config()
+    local := cli_positional(a, 0)
+    if local == "" || file_size(local) < 0 {
+        emit_error(92, "not_found", "no such local file: " + local, false, "[]")
+    }
+    dest := cli_positional(a, 1)
+    parent := "/"
+    name := base_name(local)
+    if dest != "" {
+        if has_suffix(dest, "/") {
+            parent = dest
+        } else {
+            parent, name = split_path(dest)
+        }
+    }
+    data := read_file_bytes(local)
+    ctype := cli_flagval(a, "--type")
+    if ctype == "" { ctype = "application/octet-stream" }
+    err := drive_upload(c, parent, name, data, ctype)
+    if err != "" { fail_err(err) }
+    println("{\"ok\":true,\"command\":\"up\",\"file\":" + json(local) +
+        ",\"path\":" + json(join_path(parent, name)) + ",\"bytes\":" + str(len(data)) + "}")
+    exit(0)
+}
+
+// down <drive-path> [--out <local-file>] — default output is the file's
+// own name in the current directory.
+func cmd_down(a) {
+    c := must_config()
+    path := cli_positional(a, 0)
+    if path == "" {
+        emit_error(82, "validation_error", "down needs a drive path", false,
+            "[\"machin-drive down /Documents/report.pdf --out report.pdf\"]")
+    }
+    out := cli_flagval(a, "--out")
+    if out == "" { out = base_name(path) }
+    data, err := drive_download(c, path)
+    if err != "" { fail_err(err) }
+    if write_file_bytes(out, data) < 0 {
+        emit_error(110, "write_error", "downloaded but could not write " + out, false, "[]")
+    }
+    println("{\"ok\":true,\"command\":\"down\",\"path\":" + json(path) +
+        ",\"out\":" + json(out) + ",\"bytes\":" + str(len(data)) + "}")
+    exit(0)
+}
+
+// mkdir <path> — the last segment is the new folder's name
+func cmd_mkdir(a) {
+    c := must_config()
+    path := cli_positional(a, 0)
+    if path == "" {
+        emit_error(82, "validation_error", "mkdir needs a path", false, "[]")
+    }
+    parent, name := split_path(path)
+    _, err := drive_op_mkdir(c, parent, name)
+    if err != "" { fail_err(err) }
+    println("{\"ok\":true,\"command\":\"mkdir\",\"path\":" + json(join_path(parent, name)) + "}")
+    exit(0)
+}
+
+// rm <path> — moves to the drive's bin, never destroys outright
+func cmd_rm(a) {
+    c := must_config()
+    path := cli_positional(a, 0)
+    if path == "" {
+        emit_error(82, "validation_error", "rm needs a path", false, "[]")
+    }
+    _, err := drive_op_rm(c, path)
+    if err != "" { fail_err(err) }
+    println("{\"ok\":true,\"command\":\"rm\",\"path\":" + json(path) + ",\"note\":\"moved to the bin — still recoverable\"}")
+    exit(0)
+}
+
+// mv <path> <to-folder>
+func cmd_mv(a) {
+    c := must_config()
+    path := cli_positional(a, 0)
+    to := cli_positional(a, 1)
+    if path == "" || to == "" {
+        emit_error(82, "validation_error", "mv needs a path and a destination folder", false,
+            "[\"machin-drive mv /report.pdf /Documents\"]")
+    }
+    _, err := drive_op_mv(c, path, to)
+    if err != "" { fail_err(err) }
+    println("{\"ok\":true,\"command\":\"mv\",\"path\":" + json(path) + ",\"to\":" + json(to) + "}")
+    exit(0)
+}
+
+// quota — usage and limits
+func cmd_quota(a) {
+    c := must_config()
+    v, err := drive_op_quota(c)
+    if err != "" { fail_err(err) }
+    println("{\"ok\":true,\"command\":\"quota\",\"usage\":" + json_field(v, ".usage") +
+        ",\"raw\":" + v + "}")
+    exit(0)
+}
+
+// status — who am I signed in as, and can the server be reached
+func cmd_status(a) {
+    c := drive_load_config()
+    if c.server == "" || c.token == "" {
+        println("{\"ok\":true,\"command\":\"status\",\"signed_in\":false}")
+        exit(0)
+    }
+    _, err := drive_op_quota(c)
+    println("{\"ok\":true,\"command\":\"status\",\"signed_in\":true,\"server\":" + json(c.server) +
+        ",\"email\":" + json(c.email) + ",\"drive\":" + json(drive_key(c)) +
+        ",\"server_ok\":" + json(err == "") + "}")
+    exit(0)
+}
+
+// join_path glues a parent and a name with exactly one slash.
+func join_path(parent, name) (p) {
+    if parent == "/" { return "/" + name }
+    if has_suffix(parent, "/") { return parent + name }
+    return parent + "/" + name
+}
+
+func cli_help() {
+    println("{\"ok\":true,\"commands\":[" +
+        "\"login --server <url> --email <e> [--password <p>|--password-stdin]\"," +
+        "\"ls [path]\",\"up <file> [drive-path]\",\"down <drive-path> [--out <file>]\"," +
+        "\"mkdir <path>\",\"rm <path>\",\"mv <path> <to-folder>\",\"quota\",\"status\"" +
+        "],\"version\":" + json(VERSION) + "}")
+    exit(0)
+}

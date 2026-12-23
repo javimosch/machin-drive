@@ -1,0 +1,333 @@
+// engine.src — the headless drive engine: an HTTP client of a bkn server
+// running the drive domain (bkn examples/drive). Speaks the bkn-native
+// dialect — bearer tokens, script runs, hook uploads, signed file URLs —
+// so it works unchanged against a local machin-bkn (the default) and a
+// remote Go bkn (the sharing upgrade). No GUI types in this file: the CLI
+// face and the window both sit on top of it.
+//
+// Request bodies here are always text (JSON; upload content travels as
+// base64 inside JSON), so plain hs_open suffices — hs_open_bin (machin#927)
+// only matters the day multipart replaces base64 for large files.
+
+type DriveConfig struct {
+    server string
+    email string
+    token string
+    refresh_token string
+}
+
+type DriveEntry struct {
+    id string
+    name string
+    kind string
+    size int
+    content_type string
+    path string
+    owner string
+    visibility string
+    updated_at string
+}
+
+// --- config ---------------------------------------------------------------
+
+func drive_home() (p) {
+    p = env("MACHIN_DRIVE_HOME")
+    if p == "" {
+        h := env("HOME")
+        if h == "" { h = "/tmp" }
+        p = h + "/.config/machin-drive"
+    }
+    return
+}
+
+func drive_config_path() (p) {
+    p = drive_home() + "/config.json"
+    return
+}
+
+func drive_load_config() (c) {
+    c = DriveConfig{server: "", email: "", token: "", refresh_token: ""}
+    s := read_file(drive_config_path())
+    if s == "" { return c }
+    return parse(s, DriveConfig{})
+}
+
+func drive_save_config(c) (code) {
+    code = 1
+    if is_dir(drive_config_path()) { return code }
+    if system("mkdir -p '" + drive_home() + "'") != 0 { return code }
+    if system("chmod 700 '" + drive_home() + "'") != 0 { return code }
+    tmp := drive_home() + "/.config.json.tmp"
+    if write_file(tmp, json(c)) < 0 {
+        remove(tmp)
+        return code
+    }
+    // owner-only before the rename: never world-readable, not even for a moment
+    if system("chmod 600 '" + tmp + "'") != 0 {
+        remove(tmp)
+        return code
+    }
+    if system("mv -f '" + tmp + "' '" + drive_config_path() + "'") != 0 {
+        remove(tmp)
+        return code
+    }
+    code = 0
+    return
+}
+
+// --- HTTP helpers ----------------------------------------------------------
+
+// drain_text reads a whole response as text (JSON answers are always text).
+func drain_text(h) (body, ok) {
+    body = ""
+    ok = 0
+    c, more := hs_read_bin(h)
+    all := c
+    while more == 1 {
+        c, more = hs_read_bin(h)
+        all = bytes_concat(all, c)
+    }
+    hs_close(h)
+    body = bytes_str(all)
+    ok = 1
+    return
+}
+
+// drain_bytes reads a whole response as bytes (file downloads are binary).
+func drain_bytes(h) (all, ok) {
+    ok = 0
+    c, more := hs_read_bin(h)
+    all = c
+    while more == 1 {
+        c, more = hs_read_bin(h)
+        all = bytes_concat(all, c)
+    }
+    hs_close(h)
+    ok = 1
+    return
+}
+
+// http_json POSTs a JSON object and returns the response body with the
+// status code. ok=0 means the transport itself failed (no connection,
+// no answer) — distinct from a non-200, which is a server answer.
+func http_json(method, url, tok, body) (resp, status, ok) {
+    resp = ""
+    status = 0
+    ok = 0
+    hdrs := []string{"Content-Type: application/json"}
+    if tok != "" { hdrs = append(hdrs, "Authorization: Bearer " + tok) }
+    h, hok := hs_open(method, url, hdrs, body)
+    if hok == 0 { return }
+    status = hs_status(h)
+    b, dok := drain_text(h)
+    if dok == 0 { return }
+    resp = b
+    ok = 1
+    return
+}
+
+// --- auth -------------------------------------------------------------------
+
+// drive_user_id extracts the user id from the access token's JWT payload
+// (middle segment, base64url) — the drive key is "user:<id>", and the token
+// already carries the id, so no extra round trip is needed.
+func drive_user_id(tok) (uid) {
+    uid = ""
+    i1 := index(tok, ".")
+    if i1 < 0 { return }
+    rest := substr(tok, i1 + 1, len(tok))
+    i2 := index(rest, ".")
+    if i2 < 0 { return }
+    payload := substr(rest, 0, i2)
+    // base64url → base64: -_ become +/, and padding to a multiple of 4
+    payload = replace(payload, "-", "+")
+    payload = replace(payload, "_", "/")
+    m := len(payload) % 4
+    if m == 2 { payload = payload + "==" }
+    if m == 3 { payload = payload + "=" }
+    raw := bytes_str(base64_decode_bytes(payload))
+    uid = json_field(raw, ".sub")
+    return
+}
+
+// drive_login authenticates against the server and returns the tokens.
+// On failure err is a human-readable sentence.
+func drive_login(server, email, password) (tok, refresh, err) {
+    tok = ""
+    refresh = ""
+    err = ""
+    body := "{\"email\":" + json(email) + ",\"password\":" + json(password) + "}"
+    resp, status, ok := http_json("POST", server + "/v1/auth/login", "", body)
+    if ok == 0 { err = "could not reach " + server + " — check the address and that the machine is online"  return }
+    if status != 200 {
+        m := json_field(resp, ".error.message")
+        if m == "" { m = json_field(resp, ".message") }
+        if m == "" { m = "the server refused the sign-in (status " + str(status) + ")" }
+        err = m
+        return
+    }
+    tok = json_field(resp, ".tokens.access_token")
+    refresh = json_field(resp, ".tokens.refresh_token")
+    if tok == "" { err = "the server signed us in but sent no token — is this really a bkn server?"  return }
+    return
+}
+
+// --- drive ops ---------------------------------------------------------------
+
+// drive_key returns the caller's own drive key, resolved from the token.
+func drive_key(cfg) (key) {
+    key = "user:" + drive_user_id(cfg.token)
+    return
+}
+
+// drive_op runs one operation of the drive script and returns the raw
+// value JSON. err non-empty means failure — either transport or the
+// domain refusing (its message is passed through verbatim).
+func drive_op(cfg, opjson) (value, err) {
+    value = ""
+    err = ""
+    resp, status, ok := http_json("POST", cfg.server + "/v1/script/drive/run", cfg.token, opjson)
+    if ok == 0 { err = "could not reach the server"  return }
+    if status == 401 || status == 403 { err = "the sign-in has expired — sign in again"  return }
+    if status != 200 { err = "the server answered status " + str(status)  return }
+    okf := json_field(resp, ".ok")
+    if okf != "true" {
+        e := json_field(resp, ".error")
+        if e == "" { e = "the drive refused the operation" }
+        // the domain's own error is a JSON-encoded string inside error
+        if len(e) > 2 && substr(e, 0, 1) == "{" {
+            inner := json_field(e, ".error")
+            if inner != "" { e = inner }
+        }
+        err = e
+        return
+    }
+    v, verr := json_get(resp, ".value")
+    if verr != "" { err = "the server's answer was incomplete"  return }
+    value = v
+    return
+}
+
+func drive_op_ls(cfg, path) (value, err) {
+    value, err = drive_op(cfg, "{\"op\":\"ls\",\"drive\":" + json(drive_key(cfg)) + ",\"path\":" + json(path) + "}")
+    return
+}
+
+func drive_op_mkdir(cfg, parent, name) (value, err) {
+    value, err = drive_op(cfg, "{\"op\":\"mkdir\",\"drive\":" + json(drive_key(cfg)) + ",\"path\":" + json(parent) + ",\"name\":" + json(name) + "}")
+    return
+}
+
+func drive_op_rm(cfg, path) (value, err) {
+    value, err = drive_op(cfg, "{\"op\":\"rm\",\"drive\":" + json(drive_key(cfg)) + ",\"path\":" + json(path) + "}")
+    return
+}
+
+func drive_op_mv(cfg, path, topath) (value, err) {
+    value, err = drive_op(cfg, "{\"op\":\"mv\",\"drive\":" + json(drive_key(cfg)) + ",\"path\":" + json(path) + ",\"to_path\":" + json(topath) + "}")
+    return
+}
+
+func drive_op_quota(cfg) (value, err) {
+    value, err = drive_op(cfg, "{\"op\":\"quota\",\"drive\":" + json(drive_key(cfg)) + "}")
+    return
+}
+
+func drive_op_stat(cfg, path) (value, err) {
+    value, err = drive_op(cfg, "{\"op\":\"stat\",\"drive\":" + json(drive_key(cfg)) + ",\"path\":" + json(path) + "}")
+    return
+}
+
+// --- upload -------------------------------------------------------------------
+
+// drive_upload sends localfile into the drive at parent/name through the
+// drive-upload hook. Binary travels base64 inside JSON — the only shape a
+// script run can carry — so the hook's max-bytes cap applies to the encoded
+// size (25 MB raw by default on the reference deployment).
+func drive_upload(cfg, parent, name, filebytes, ctype) (err) {
+    err = ""
+    b64 := base64_encode_bytes(filebytes)
+    // base64 is alphanumeric + / + padding: nothing in it needs JSON escaping
+    body := "{\"drive\":" + json(drive_key(cfg)) + ",\"path\":" + json(parent) +
+        ",\"name\":" + json(name) + ",\"content_base64\":\"" + b64 +
+        "\",\"content_type\":" + json(ctype) + "}"
+    resp, status, ok := http_json("POST", cfg.server + "/v1/hooks/drive-upload", cfg.token, body)
+    if ok == 0 { err = "could not reach the server"  return }
+    if status == 401 || status == 403 { err = "the sign-in has expired — sign in again"  return }
+    if status == 413 { err = "the file is larger than the server's upload limit"  return }
+    // the hook answers 201 Created — anything 2xx is success
+    if status < 200 || status >= 300 {
+        m := json_field(resp, ".error.message")
+        if m == "" { m = "the upload was refused (status " + str(status) + ")" }
+        err = m
+        return
+    }
+    okf := json_field(resp, ".ok")
+    if okf != "true" {
+        m := json_field(resp, ".error.message")
+        if m == "" { m = json_field(resp, ".error") }
+        if m == "" { m = "the upload failed" }
+        err = m
+    }
+    return
+}
+
+// --- download -----------------------------------------------------------------
+
+// drive_download fetches the file at path: the download op signs a URL,
+// then a plain GET carries the bytes. Returns the raw bytes.
+func drive_download(cfg, path) (data, err) {
+    data = bytes("")
+    err = ""
+    v, oerr := drive_op(cfg, "{\"op\":\"download\",\"drive\":" + json(drive_key(cfg)) + ",\"path\":" + json(path) + ",\"ttl\":\"10m\"}")
+    if oerr != "" { err = oerr  return }
+    rel := json_field(v, ".url")
+    if rel == "" { err = "the server signed no download URL"  return }
+    h, hok := hs_open("GET", cfg.server + rel, []string{}, "")
+    if hok == 0 { err = "could not reach the server for the download"  return }
+    if hs_status(h) != 200 {
+        hs_close(h)
+        err = "the download link was refused — it may have expired"
+        return
+    }
+    b, dok := drain_bytes(h)
+    if dok == 0 { err = "the download stopped midway"  return }
+    data = b
+    return
+}
+
+// --- small helpers -------------------------------------------------------------
+
+// json_field extracts one string field from a JSON text; "" when absent.
+func json_field(text, path) (out) {
+    out = ""
+    v, e := json_get(text, path)
+    if e != "" { return }
+    out = json_unquote(v)
+    return
+}
+
+// split_path splits /a/b/c into parent /a/b and name c. Root stays root.
+func split_path(p) (parent, name) {
+    parent = "/"
+    name = p
+    if len(p) == 0 { return }
+    q := p
+    if len(q) > 1 && substr(q, len(q) - 1, len(q)) == "/" { q = substr(q, 0, len(q) - 1) }
+    i := len(q) - 1
+    while i >= 0 {
+        if substr(q, i, i + 1) == "/" {
+            name = substr(q, i + 1, len(q))
+            if i == 0 { parent = "/" } else { parent = substr(q, 0, i) }
+            return
+        }
+        i = i - 1
+    }
+    name = q
+    return
+}
+
+func base_name(p) (n) {
+    _, n = split_path(p)
+    return
+}

@@ -1,0 +1,22 @@
+// main.src — entry: verb dispatch before anything else. The window joins
+// this binary when it exists; until then a bare invocation explains.
+
+func main() {
+    a := args()
+    if len(a) < 2 {
+        println("{\"ok\":false,\"error\":{\"code\":80,\"type\":\"usage\",\"message\":\"machin-drive is a command-line tool for now — the window is being built\",\"recoverable\":false,\"suggestions\":[\"machin-drive help\"]}}")
+        exit(80)
+    }
+    verb := a[1]
+    if verb == "login" { cmd_login(a) }
+    if verb == "ls" { cmd_ls(a) }
+    if verb == "up" { cmd_up(a) }
+    if verb == "down" { cmd_down(a) }
+    if verb == "mkdir" { cmd_mkdir(a) }
+    if verb == "rm" { cmd_rm(a) }
+    if verb == "mv" { cmd_mv(a) }
+    if verb == "quota" { cmd_quota(a) }
+    if verb == "status" { cmd_status(a) }
+    if verb == "help" || verb == "--help" || verb == "-h" { cli_help() }
+    emit_error(80, "unknown_command", "unknown command: " + verb, false, "[\"machin-drive help\"]")
+}
