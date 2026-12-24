@@ -7,7 +7,7 @@ chk() { # chk "<label>" "<got>" "<want>"
   if [ "$2" = "$3" ]; then PASS=$((PASS+1)); printf "   \033[32mok\033[0m   %s\n" "$1"
   else FAIL=$((FAIL+1)); printf "   \033[31mFAIL\033[0m %s — got: %s want: %s\n" "$1" "$(echo "$2"|head -c 120)" "$3"; fi
 }
-MB=~/ai/machin-bkn/bin/mbkn
+MB="${MBKN:-$HOME/ai/machin-bkn/bin/mbkn}"
 MD=~/ai/machin-drive/build/machin-drive
 [ -x "$MB" ] || { echo "no machin-bkn at $MB"; exit 1; }
 [ -x "$MD" ] || { echo "no machin-drive at $MD — run ./build.sh"; exit 1; }

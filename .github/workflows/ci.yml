@@ -1,0 +1,42 @@
+name: ci
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install machin v0.152.0
+        run: |
+          curl -fsSL -o /tmp/machin \
+            "https://github.com/javimosch/machin/releases/download/v0.152.0/machin-v0.152.0-linux-amd64"
+          chmod +x /tmp/machin
+          sudo mv /tmp/machin /usr/local/bin/machin
+
+      - name: Check out machin-desktop
+        uses: actions/checkout@v4
+        with:
+          repository: javimosch/machin-desktop
+          path: machin-desktop
+
+      - name: Build dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake libfreetype-dev
+
+
+      - name: Install mbkn fixture
+        run: |
+          curl -fsSL -o /tmp/mbkn \
+            "https://github.com/javimosch/machin-bkn/releases/download/v0.3.4/mbkn-v0.3.4-linux-amd64" || true
+          if [ ! -s /tmp/mbkn ]; then echo "mbkn release not yet available"; exit 1; fi
+          chmod +x /tmp/mbkn
+
+      - name: Build
+        run: MDK_DESKTOP="$GITHUB_WORKSPACE/machin-desktop" ./build.sh
+
+      - name: Smoke test
+        run: MBKN=/tmp/mbkn timeout 180 bash test/smoke.sh

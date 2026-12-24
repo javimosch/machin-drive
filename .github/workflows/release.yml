@@ -1,0 +1,76 @@
+name: release
+
+# Cut a release by pushing a version tag:
+#   git tag v0.1.0 && git push origin v0.1.0
+# Asset names match the machin-365 catalog.json contract:
+# machin-drive-linux-<arch> (no version in filename).
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install machin v0.152.0
+        run: |
+          curl -fsSL -o /tmp/machin \
+            "https://github.com/javimosch/machin/releases/download/v0.152.0/machin-v0.152.0-linux-${{ matrix.arch }}"
+          chmod +x /tmp/machin
+          sudo mv /tmp/machin /usr/local/bin/machin
+
+      - name: Check out machin-desktop
+        uses: actions/checkout@v4
+        with:
+          repository: javimosch/machin-desktop
+          path: machin-desktop
+
+      - name: Build dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake libfreetype-dev
+
+
+      - name: Install mbkn fixture
+        if: matrix.arch == 'amd64'
+        run: |
+          curl -fsSL -o /tmp/mbkn \
+            "https://github.com/javimosch/machin-bkn/releases/download/v0.3.4/mbkn-v0.3.4-linux-amd64" || true
+          if [ ! -s /tmp/mbkn ]; then echo "mbkn release not yet available"; exit 1; fi
+          chmod +x /tmp/mbkn
+
+      - name: Build binary
+        run: |
+          mkdir -p dist
+          MDK_DESKTOP="$GITHUB_WORKSPACE/machin-desktop" ./build.sh
+          cp build/machin-drive "dist/machin-drive-linux-${{ matrix.arch }}"
+          file "dist/machin-drive-linux-${{ matrix.arch }}"
+
+      - name: Smoke test (amd64)
+        if: matrix.arch == 'amd64'
+        run: MBKN=/tmp/mbkn timeout 180 bash test/smoke.sh
+
+      - name: Package
+        run: |
+          cd dist
+          sha256sum "machin-drive-linux-${{ matrix.arch }}" > "machin-drive-linux-${{ matrix.arch }}.sha256"
+
+      - name: Upload release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/machin-drive-linux-${{ matrix.arch }}
+            dist/machin-drive-linux-${{ matrix.arch }}.sha256
