@@ -180,6 +180,17 @@ func signin_screen() {
             fg(C_MUTED)
             animate()
         } else {
+            if button("Use this computer") {
+                err := ensure_local_drive()
+                if err != "" {
+                    set_str("login_err", err)
+                } else {
+                    // config was written; boot picks it up next frame
+                    g_booted = 0
+                }
+            }
+            text("— or sign in to a drive somewhere else —", 11.0)
+            fg(C_MUTED)
             if button("Sign in") || (focused("password") && key(K_RETURN)) {
                 if trim(srv) == "" || trim(em) == "" || pw == "" {
                     set_str("login_err", "the address, your email and your password are all needed")

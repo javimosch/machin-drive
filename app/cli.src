@@ -269,6 +269,13 @@ export func mdk_cli() (rc) {
     if cmd == "mv" { cmd_mv(a) }
     if cmd == "quota" { cmd_quota(a) }
     if cmd == "status" { cmd_status(a) }
+    if cmd == "local" {
+        err := ensure_local_drive()
+        if err != "" { emit_error(110, "local_failed", err, true, "[]") }
+        c := drive_load_config()
+        println("{\"ok\":true,\"command\":\"local\",\"server\":" + json(c.server) + ",\"drive\":" + json(drive_key(c)) + "}")
+        exit(0)
+    }
     if has_prefix(cmd, "-") { return rc }
     if file_size(cmd) >= 0 || is_dir(cmd) { return rc }
     emit_error(80, "unknown_command", "unknown command: " + cmd, false, "[\"machin-drive help\"]")

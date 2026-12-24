@@ -75,3 +75,22 @@ budget and later actions never fire.
   computer" auto-provisioning yet: the user must still enter a server
   address. That is THE v0.3 product gap (local machin-bkn auto-start +
   self-provisioned user).
+
+- machin's `exec`/`system` **deadlock inside goroutines** (filed upstream as
+  javimosch/machin#954): the local-provisioning chain originally ran in a
+  worker goroutine and stalled forever at the first CLI call while the same
+  chain finished in 0.4s on the main thread. The sign-in screen now runs it
+  synchronously on click — acceptable because it is a one-time setup that
+  takes well under a second once the service is up. Do not move it back into
+  a goroutine, and remember the zenity file-picker plan hits the same wall.
+- The drive domain's `drive` script needs `--run-access user` at install
+  (documented in drive.js's own header); without it every user-token op
+  fails as "no such script" typed not_authenticated — bkn deliberately
+  blurs existence and permission. This cost a full debugging session
+  because the original local-mode spike predated machin-bkn's auth
+  hardening and passed without it.
+- machin-bkn's `serve` takes the admin token as the **BKN_ADMIN_TOKEN env
+  var**, not a flag — `serve --admin-token` is rejected. The token-signing
+  secret needs no env: it is generated into the db itself on first use,
+  which is why CLI-against-live-db provisioning stays consistent with the
+  server.

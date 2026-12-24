@@ -1,0 +1,169 @@
+// localsetup.src — the local-first path: the drive works with zero setup
+// because its server is the machin-bkn the suite already runs on this
+// computer. The chain, all idempotent:
+//
+//   1. find the suite home and its config (port + admin token)
+//   2. the service is healthy, or machin-365 service start makes it so
+//   3. the drive domain is installed (scripts, hook, signed namespace) —
+//      creation is CLI-only in bkn, and the CLI may write a live db (WAL)
+//   4. a local user exists with a password only this machine knows
+//   5. a normal HTTP login, stored like any other sign-in
+//
+// The chain runs on the main UI thread (never a goroutine — see the note at
+// the bottom), so it must stay fast; every step is idempotent.
+
+func suite_home_dir() (p) {
+    p = env("MACHIN_365_HOME")
+    if p == "" { p = env("HOME") + "/.local/share/machin-365" }
+    return
+}
+
+type SuiteCfg struct {
+    server string
+    token string
+    refresh_token string
+    email string
+    org string
+    local_port int
+    local_token string
+    sync_collections string
+}
+
+// local_probe reads the suite config and checks the service answers.
+// -> (port, admin token, healthy)
+func local_probe() (port, tok, healthy) {
+    port = 0
+    tok = ""
+    healthy = 0
+    s := read_file(suite_home_dir() + "/config.json")
+    if s == "" { return }
+    c := parse(s, SuiteCfg{})
+    if c.local_port == 0 { return }
+    port = c.local_port
+    tok = c.local_token
+    h, ok := hs_open("GET", "http://127.0.0.1:" + str(port) + "/_health", []string{}, "")
+    if ok == 0 { return }
+    if hs_status(h) == 200 {
+        body, _x := drain_text(h)
+        if index(body, "\"service\":\"bkn\"") >= 0 { healthy = 1 }
+    } else {
+        hs_close(h)
+    }
+    return
+}
+
+// local_cli runs one command of the suite's own bkn binary against the
+// suite's db. The binary is the one the service runs — same db format,
+// never a version skew.
+func local_cli(args) (out, err) {
+    bin := suite_home_dir() + "/bin/bkn"
+    if file_size(bin) < 0 {
+        out = ""
+        err = "the suite's storage program is missing at " + bin
+        return
+    }
+    cmdline := "BKN_DATA='" + suite_home_dir() + "/bkn/bkn.db' '" + bin + "' " + args + " 2>&1"
+    _, out, err = exec(cmdline)
+    return
+}
+
+// local_install_domain writes the embedded drive scripts to temp files and
+// installs the whole domain. Every step is idempotent; a failure sentence
+// is returned ready for plain-words display.
+func local_install_domain() (err) {
+    err = ""
+    tmpd := drive_home()
+    x := system("mkdir -p '" + tmpd + "'")
+    if write_file(tmpd + "/drive.js", drive_js()) < 0 || write_file(tmpd + "/drive-upload.js", drive_upload_js()) < 0 {
+        err = "could not write the drive domain files"
+        return
+    }
+    out, cerr := local_cli("script create drive --run-access user --file '" + tmpd + "/drive.js'")
+    if cerr != "" && index(out, "\"ok\":true") < 0 { err = "installing the drive failed: " + out  return }
+    out, cerr = local_cli("script create drive-upload --file '" + tmpd + "/drive-upload.js'")
+    if cerr != "" && index(out, "\"ok\":true") < 0 { err = "installing the upload hook script failed: " + out  return }
+    out, cerr = local_cli("hooks create drive-upload --script drive-upload --max-bytes 26214400 --rate-limit 60")
+    if cerr != "" && index(out, "\"ok\":true") < 0 { err = "creating the upload hook failed: " + out  return }
+    out, cerr = local_cli("files ns create drive-blobs --signing-key auto")
+    if cerr != "" && index(out, "\"ok\":true") < 0 { err = "creating the file store failed: " + out  return }
+    return
+}
+
+// local_user makes sure the local drive user exists and its password is the
+// one stored here. A fresh machine gets a random one; it never leaves the
+// owner-only config file.
+func local_user() (email, password, err) {
+    email = "drive@local.test"
+    password = ""
+    err = ""
+    // reuse the password we already generated, so re-provisioning is a no-op
+    pwfile := drive_home() + "/.localpw"
+    password = trim(read_file(pwfile))
+    if password == "" {
+        password = "local-" + to_hex(rand_bytes(16))
+        if write_file(pwfile, password) < 0 {
+            err = "could not write the local password file"
+            return
+        }
+        x := system("chmod 600 '" + pwfile + "'")
+    }
+    out, cerr := local_cli("auth user create " + email + " --password '" + password + "'")
+    if index(out, "already") >= 0 || index(out, "\"ok\":true") >= 0 {
+        // exists or created: make sure the password is ours either way
+        if index(out, "already") >= 0 {
+            out2, _e2 := local_cli("auth user update " + email + " --password '" + password + "'")
+            _ = out2
+        }
+        return
+    }
+    if cerr != "" {
+        err = "creating the local user failed: " + out
+    }
+    return
+}
+
+// ensure_local_drive is the whole chain. On success err is empty and the
+// drive config is signed in like any other server — the app cannot tell
+// the difference afterward, which is exactly the point.
+
+func ensure_local_drive() (err) {
+    err = ""
+    port, tok, healthy := local_probe()
+    if port == 0 {
+        err = "this computer's suite storage is not set up yet — install Machin 365 first"
+        return
+    }
+    if healthy == 0 {
+        // the service may simply be off; starting it is a normal thing to do
+        mb := "machin-365"
+        if file_size(env("HOME") + "/.local/bin/machin-365") >= 0 {
+            mb = env("HOME") + "/.local/bin/machin-365"
+        }
+        _, _o, se := exec("'" + mb + "' service start >/dev/null 2>&1")
+        _ = se
+        port, tok, healthy = local_probe()
+        if healthy == 0 {
+            err = "this computer's storage service is not running and could not be started"
+            return
+        }
+    }
+    err = local_install_domain()
+    if err != "" { return }
+    email, password, uerr := local_user()
+    if uerr != "" { err = uerr  return }
+    server := "http://127.0.0.1:" + str(port)
+    token, refresh, lerr := drive_login(server, email, password)
+    if lerr != "" { err = lerr  return }
+    c := DriveConfig{server: server, email: email, token: token, refresh_token: refresh}
+    if drive_save_config(c) != 0 {
+        err = "signed in, but the config could not be written"
+        return
+    }
+    return
+}
+
+// The chain runs synchronously on the main UI thread, never in a goroutine:
+// machin's exec/system deadlock when called off the main thread (verified
+// 2026-10: the worker stalled at the first local_cli call while the same
+// chain finished in 0.4s on the main thread). It is fast — well under a
+// second once the service is up — so a one-time setup click may block.

@@ -9,5 +9,16 @@ mkdir -p build
 # own sources; concatenation order is irrelevant to the compiler.
 machin framework json.src > app/zzfw_json.src
 machin framework httpstream.src > app/zzfw_httpstream.src
+# the drive domain scripts, embedded — generated, not committed; the vendored
+# sources in vendor/ ARE committed (provenance: bkn examples/drive)
+python3 - <<'PY'
+import json
+out = []
+for name, f in [("drive_js", "vendor/drive.js"), ("drive_upload_js", "vendor/drive-upload.js")]:
+    out.append(f"func {name}() (s) {{")
+    out.append("    s = " + json.dumps(open(f).read(), ensure_ascii=False))
+    out.append("}")
+open("app/zzscripts.src", "w").write("\n".join(out) + "\n")
+PY
 MACHIN="${MACHIN:-machin}" "${MDK_DESKTOP:-$HOME/ai/machin-desktop}/mdk" build app -o "$out"
 echo "built: $(ls -la "$out" | awk '{print $5, $9}')"
