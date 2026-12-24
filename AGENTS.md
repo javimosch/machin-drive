@@ -104,11 +104,12 @@ valid"); the downloads counter increments per resolution. The provisioning
 chain now installs drive-link.js + its hook too (it was missing — links
 could be created but never resolved). GUI: per-file "share" button opens a
 share sheet (plain-words sentence, loopback reachability warning, optional
-password/expiry, copy to clipboard, link list with revoke). **Open issue:**
-the sheet renders correctly but the links worker goroutine never starts when
-spawned from open_share (write_file at the top of the worker never executes)
-while the identical ls spawn path works — unresolved runtime mystery,
-possibly related to machin#954's class of goroutine problems. Also open:
+password/expiry, copy to clipboard, link list with revoke). **Spawn discipline (hard-won):** goroutines spawned deep in the render
+tree never start — the worker's first instruction never executes — while
+the same spawn from the frame level works. All worker spawns therefore go
+through flags consumed in view() (share_want_links pattern); open_share and
+the drain handlers only set flags. Root cause open upstream, same class as
+machin#954. Also open:
 clicks inside the browser screen do not register under the xvfb shot harness
 even in v0.2 (sign-in screen clicks do) — needs upstream investigation
 before GUI interactions can be harness-verified again.

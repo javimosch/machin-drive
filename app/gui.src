@@ -69,8 +69,7 @@ func apply_op(ev) {
             // the token is shown once, here, and never stored anywhere by us
             set_str("share_newlink", ev.data)
             // refresh the list so the new link appears with its count
-            c2 := drive_load_config()
-            gui_links(c2, g_seq, state_str("share_path", ""))
+            set_int("share_want_links", 1)
         }
         animate()
         return
@@ -86,8 +85,7 @@ func apply_op(ev) {
     }
     if ev.kind == "linkrevoke" {
         if ev.err != "" { set_str("share_err", ev.err) } else {
-            c3 := drive_load_config()
-            gui_links(c3, g_seq, state_str("share_path", ""))
+            set_int("share_want_links", 1)
         }
         animate()
         return
@@ -296,8 +294,7 @@ func open_share(path, name) {
     set_str("share_newlink", "")
     set_str("share_links", "")
     set_int("share_busy", 1)
-    c := drive_load_config()
-    gui_links(c, g_seq, path)
+    set_int("share_want_links", 1)
 }
 
 func share_screen() {
@@ -400,9 +397,7 @@ func share_screen() {
                 text("none yet — the one you create appears here", 12.0)
                 fg(C_MUTED)
             }
-            links, e2 := json_get(raw, ".links")
-            _ = e2
-            arr := parse(links, LinksResp{})
+            arr := parse(raw, LinksResp{})
             for _, l := range arr.links {
                 row()
                 fillw()
@@ -634,6 +629,12 @@ func view() {
         g_booted = 1
         drive_wake_init()
         refresh_current()
+    }
+
+    // worker spawns live here, never deep in the render tree — see open_share
+    if signed == 1 && state_int("share_want_links", 0) == 1 {
+        set_int("share_want_links", 0)
+        gui_links(c, g_seq, state_str("share_path", ""))
     }
 
     window_title("Drive")
