@@ -1,3 +1,2 @@
 build/
-*.mfl
-!app/*.src
+app/zzfw_*.src

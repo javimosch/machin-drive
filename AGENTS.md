@@ -44,6 +44,17 @@ the contract test the DoR asked the engine to have from day one.
 - Config at `~/.config/machin-drive/config.json` (700/600, temp+rename),
   `MACHIN_DRIVE_HOME` relocates everything for tests.
 
+## The window (v0.2, 2026-12-24)
+
+gui.src + guinet.src: sign-in screen, then a browser — folders first, click
+to navigate, click a file to download into ~/Downloads, drop files anywhere
+to upload into the current folder, quota badge, jobs strip, error strip over
+stale entries (never a blank page). Patterns copied from machin-chat:
+network in goroutines reporting on a channel drained per frame, SDL user
+event to wake the sleeping event loop. Verified with the shot harness:
+`--wait` counts FRAMES not milliseconds — a too-long wait eats the frame
+budget and later actions never fire.
+
 ## Gotchas found the hard way
 
 - The upload hook answers **201**, not 200.
@@ -53,3 +64,14 @@ the contract test the DoR asked the engine to have from day one.
   input fields in bkn `examples/drive/drive.js` before wiring a new verb.
 - `"user:me"` only resolves when the caller context carries a signed-in user;
   the engine always uses the explicit `user:<id>` key.
+
+- mdk builds do NOT include machin's framework modules: build.sh copies
+  json.src/httpstream.src in as zzfw_*.src (generated, gitignored — the
+  zzffi.src pattern from sign).
+- text_field has no password masking — an upstream machin-desktop gap to
+  file, not to work around. Sign-in is once per machine, so v0.2 ships with
+  it visible.
+- The sign-in screen mentions local-first but there is no "use this
+  computer" auto-provisioning yet: the user must still enter a server
+  address. That is THE v0.3 product gap (local machin-bkn auto-start +
+  self-provisioned user).

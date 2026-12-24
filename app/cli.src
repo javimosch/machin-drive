@@ -247,3 +247,30 @@ func cli_help() {
         "],\"version\":" + json(VERSION) + "}")
     exit(0)
 }
+
+// mdk_cli is called by the host before SDL initializes: a verb runs and the
+// process exits inside it; returning -1 means "not a verb — open the window".
+export func mdk_cli() (rc) {
+    rc = -1
+    a := cli_args()
+    if len(a) < 2 { return rc }
+    cmd := a[1]
+    if cmd == "help" || cmd == "--help" || cmd == "-h" { cli_help() }
+    if cmd == "version" || cmd == "--version" || cmd == "-V" {
+        println("{\"ok\":true,\"version\":" + json(VERSION) + "}")
+        exit(0)
+    }
+    if cmd == "login" { cmd_login(a) }
+    if cmd == "ls" { cmd_ls(a) }
+    if cmd == "up" { cmd_up(a) }
+    if cmd == "down" { cmd_down(a) }
+    if cmd == "mkdir" { cmd_mkdir(a) }
+    if cmd == "rm" { cmd_rm(a) }
+    if cmd == "mv" { cmd_mv(a) }
+    if cmd == "quota" { cmd_quota(a) }
+    if cmd == "status" { cmd_status(a) }
+    if has_prefix(cmd, "-") { return rc }
+    if file_size(cmd) >= 0 || is_dir(cmd) { return rc }
+    emit_error(80, "unknown_command", "unknown command: " + cmd, false, "[\"machin-drive help\"]")
+    return rc
+}

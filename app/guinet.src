@@ -1,0 +1,87 @@
+// guinet.src — the background side of the window. HTTP is blocking and the
+// frame must never wait on a server, so every drive op runs in a goroutine
+// and reports on g_opch; the UI thread drains that channel once per frame.
+// Same discipline as machin-chat: goroutines never touch the state store,
+// never write globals except through the channel, and wake the event loop
+// with an SDL user event so a sleeping window notices finished work.
+
+extern "c" {
+    fn SDL_RegisterEvents(int) int
+    fn SDL_PushEvent(int) int
+}
+
+type OpEv struct { seq int  kind string  path string  data string  err string }
+
+var g_opch = make(chan OpEv)   // unbounded: a worker must never stall on a full UI queue
+var g_wake_ty = 0
+var g_wake_ev = 0
+
+func drive_wake_init() {
+    if g_wake_ev == 0 {
+        g_wake_ty = SDL_RegisterEvents(1)
+        g_wake_ev = alloc(128)   // sizeof(SDL_Event); SDL copyps the whole union
+    }
+}
+
+func drive_wake() {
+    if g_wake_ty == 0 { return }
+    poke_i32(g_wake_ev, 0, g_wake_ty)   // common.type (Uint32 @ 0)
+    poke_i64(g_wake_ev, 8, 0)           // common.timestamp (@ 8) — let SDL stamp it
+    SDL_PushEvent(g_wake_ev)
+}
+
+func op_emit(seq, kind, path, data, err) {
+    g_opch <- OpEv{seq: seq, kind: kind, path: path, data: data, err: err}
+    drive_wake()
+}
+
+// --- workers: one per op, each a single goroutine -----------------------------
+
+func opw_ls(cfg, seq, path) {
+    v, err := drive_op_ls(cfg, path)
+    op_emit(seq, "ls", path, v, err)
+}
+
+func opw_mkdir(cfg, seq, parent, name) {
+    _, err := drive_op_mkdir(cfg, parent, name)
+    op_emit(seq, "mkdir", join_path(parent, name), "", err)
+}
+
+func opw_rm(cfg, seq, path) {
+    _, err := drive_op_rm(cfg, path)
+    op_emit(seq, "rm", path, "", err)
+}
+
+func opw_quota(cfg, seq) {
+    v, err := drive_op_quota(cfg)
+    op_emit(seq, "quota", "", v, err)
+}
+
+func opw_down(cfg, seq, path, outfile) {
+    data, err := drive_download(cfg, path)
+    if err == "" {
+        if write_file_bytes(outfile, data) < 0 {
+            err = "downloaded but could not write " + outfile
+        }
+    }
+    op_emit(seq, "down", path, outfile, err)
+}
+
+func opw_up(cfg, seq, local, parent) {
+    name := base_name(local)
+    data := read_file_bytes(local)
+    if len(data) == 0 && file_size(local) != 0 {
+        op_emit(seq, "up", local, "", "could not read " + local)
+        return
+    }
+    err := drive_upload(cfg, parent, name, data, "application/octet-stream")
+    op_emit(seq, "up", local, join_path(parent, name), err)
+}
+
+// fire-and-forget spawners, UI thread only
+func gui_ls(cfg, seq, path)      { go opw_ls(cfg, seq, path) }
+func gui_mkdir(cfg, seq, parent, name) { go opw_mkdir(cfg, seq, parent, name) }
+func gui_rm(cfg, seq, path)      { go opw_rm(cfg, seq, path) }
+func gui_quota(cfg, seq)         { go opw_quota(cfg, seq) }
+func gui_down(cfg, seq, path, outfile) { go opw_down(cfg, seq, path, outfile) }
+func gui_up(cfg, seq, local, parent)   { go opw_up(cfg, seq, local, parent) }

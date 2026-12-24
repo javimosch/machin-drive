@@ -1,0 +1,437 @@
+// gui.src — the window: sign-in, then a file browser over the engine.
+// Everything network runs in guinet.src workers; the frame only draws what
+// the state store already holds. Files live in exactly one place — the
+// drive — so there is no conflict logic here at all.
+
+type EntriesResp struct { drive string  path string  count int  entries []DriveEntry }
+
+var INK = 0x18183CFF
+var PAPER = 0xFFFFFFFF
+var RED = 0xB3402EFF
+
+var g_seq = 0          // op generation; bumped on every navigation so stale answers drop
+var g_booted = 0
+var g_ls_flight = 0    // an ls for the current path is in the air
+var g_downloads_dir = ""
+
+// --- op draining ------------------------------------------------------------
+
+func apply_op(ev) {
+    if ev.kind == "ls" {
+        if ev.seq != g_seq { return }   // navigated away while it flew
+        g_ls_flight = 0
+        if ev.err != "" {
+            set_str("err", ev.err)
+        } else {
+            set_str("err", "")
+            set_str("entries", ev.data)
+            set_str("entries_path", ev.path)
+        }
+        animate()
+        return
+    }
+    if ev.kind == "quota" {
+        if ev.err == "" { set_str("quota", ev.data) }
+        return
+    }
+    if ev.kind == "up" {
+        job_done("up", ev.path, ev.data, ev.err)
+        if ev.err == "" { refresh_current() }
+        return
+    }
+    if ev.kind == "down" {
+        job_done("down", ev.path, ev.data, ev.err)
+        return
+    }
+    if ev.kind == "mkdir" || ev.kind == "rm" {
+        if ev.err != "" { set_str("err", ev.err) } else { refresh_current() }
+        return
+    }
+    if ev.kind == "login" {
+        if ev.err != "" {
+            set_str("login_err", ev.err)
+            set_int("login_busy", 0)
+        } else {
+            set_str("login_err", "")
+            set_int("login_busy", 0)
+            // config was written by the worker; boot picks it up next frame
+            g_booted = 0
+        }
+        animate()
+        return
+    }
+}
+
+func drain_ops() {
+    n := 0
+    draining := true
+    while draining && n < 50 {
+        draining = false
+        select {
+        case ev := <-g_opch:
+            apply_op(ev)
+            n = n + 1
+            draining = true
+        default:
+            draining = false
+        }
+    }
+}
+
+// --- jobs strip: newline-joined "kind|state|label" lines -----------------------
+// state is run/done/fail. Kept as plain text: the strip is small and the
+// alternative — a JSON document edited per frame — is worse.
+
+func job_add(kind, label) {
+    j := state_str("jobs", "")
+    if j != "" { j = j + "\n" }
+    set_str("jobs", j + kind + "|run|" + label)
+}
+
+func job_done(kind, path, dest, err) {
+    j := state_str("jobs", "")
+    out := ""
+    lines := split(j, "\n")
+    for _, line := range lines {
+        if line == "" { continue }
+        parts := split(line, "|")
+        if len(parts) >= 3 && parts[0] == kind && parts[1] == "run" && index(path, parts[2]) >= 0 {
+            if err == "" {
+                line = kind + "|done|" + parts[2]
+            } else {
+                line = kind + "|fail|" + parts[2] + " — " + err
+            }
+        }
+        if out != "" { out = out + "\n" }
+        out = out + line
+    }
+    set_str("jobs", out)
+    animate()
+}
+
+func jobs_active() (n) {
+    n = 0
+    j := state_str("jobs", "")
+    if j == "" { return }
+    for _, line := range split(j, "\n") {
+        parts := split(line, "|")
+        if len(parts) >= 2 && parts[1] == "run" { n = n + 1 }
+    }
+    return
+}
+
+// prune finished jobs older than a moment — simple: clear done/fail lines
+// once nothing is running and the user has seen them for a few hundred frames
+func jobs_maybe_prune() {
+    if jobs_active() > 0 { set_int("jobs_idle", 0)  return }
+    idle := state_int("jobs_idle", 0) + 1
+    set_int("jobs_idle", idle)
+    if idle > 300 { set_str("jobs", "")  set_int("jobs_idle", 0) }
+}
+
+// --- navigation ---------------------------------------------------------------
+
+func refresh_current() {
+    c := drive_load_config()
+    if c.token == "" { return }
+    if g_ls_flight == 1 { return }
+    g_ls_flight = 1
+    g_seq = g_seq + 1
+    gui_ls(c, g_seq, state_str("path", "/"))
+    gui_quota(c, g_seq)
+}
+
+func navigate(path) {
+    set_str("path", path)
+    set_str("err", "")
+    g_ls_flight = 0     // allow the fire even if one is in the air for the old path
+    refresh_current()
+    animate()
+}
+
+// --- screens ------------------------------------------------------------------
+
+func signin_screen() {
+    col()
+    fill()
+    center()
+    gap(14.0)
+        text("Drive", 28.0)
+        bold()
+        text("Your files, safe and reachable.", 14.0)
+        fg(C_MUTED)
+        para("Sign in with the address someone gave you — or leave it as it is to use this computer's own storage.", 13.0)
+        fg(C_MUTED)
+
+        srv := text_field("server", "http://…  the drive's address")
+        width(340.0)
+        em := text_field("email", "you@example.org")
+        width(340.0)
+        pw := text_field("password", "password")
+        width(340.0)
+
+        errm := state_str("login_err", "")
+        if errm != "" {
+            text(errm, 12.0)
+            fg(RED)
+        }
+        if state_int("login_busy", 0) == 1 {
+            text("Signing in…", 13.0)
+            fg(C_MUTED)
+            animate()
+        } else {
+            if button("Sign in") || (focused("password") && key(K_RETURN)) {
+                if trim(srv) == "" || trim(em) == "" || pw == "" {
+                    set_str("login_err", "the address, your email and your password are all needed")
+                } else {
+                    set_int("login_busy", 1)
+                    set_str("login_err", "")
+                    go opw_login(trim(srv), trim(em), pw)
+                }
+            }
+        }
+    end()
+}
+
+// the login worker: network off the frame, config write in the goroutine —
+// save_config is pure file work, no state store involved, so this is safe.
+func opw_login(server, email, password) {
+    if has_suffix(server, "/") { server = substr(server, 0, len(server) - 1) }
+    tok, refresh, err := drive_login(server, email, password)
+    if err != "" { op_emit(0, "login", "", "", err)  return }
+    c := DriveConfig{server: server, email: email, token: tok, refresh_token: refresh}
+    if drive_save_config(c) != 0 {
+        op_emit(0, "login", "", "", "signed in, but the config could not be written")
+        return
+    }
+    op_emit(0, "login", "", "ok", "")
+}
+
+func quota_text() (s) {
+    q := state_str("quota", "")
+    if q == "" { return "" }
+    used := json_field(q, ".usage.used_bytes")
+    maxb := json_field(q, ".limits.max_storage_bytes")
+    if used == "" || maxb == "" { return "" }
+    return human_bytes(int(parse(used, 0))) + " of " + human_bytes(int(parse(maxb, 0)))
+}
+
+func human_bytes(n) (s) {
+    if n < 1024 { return str(n) + " B" }
+    if n < 1048576 { return str(n / 1024) + " KB" }
+    if n < 1073741824 {
+        return fmt2(float(n) / 1048576.0) + " MB"
+    }
+    return fmt2(float(n) / 1073741824.0) + " GB"
+}
+
+func entry_sub(e) (s) {
+    s = ""
+    if e.kind == "folder" { s = "folder" } else { s = human_bytes(e.size) }
+    if len(e.updated_at) >= 10 { s = s + "  ·  " + substr(e.updated_at, 0, 10) }
+    return
+}
+
+func browser_screen() {
+    c := drive_load_config()
+
+    col()
+    fill()
+    pad(16.0)
+    gap(10.0)
+        // top bar
+        row()
+        fillw()
+        gap(10.0)
+            text("Drive", 20.0)
+            bold()
+            path := state_str("path", "/")
+            text(path, 14.0)
+            fg(C_MUTED)
+            spacer()
+            qt := quota_text()
+            if qt != "" {
+                badge(qt, C_ACCENT)
+            }
+            if button_ghost("refresh") { g_ls_flight = 0  refresh_current() }
+        end()
+
+        // error strip — stale entries stay visible under it, never a blank page
+        errm := state_str("err", "")
+        if errm != "" {
+            row()
+            fillw()
+            pad(8.0)
+            bg(0xF5D7CEFF)
+            radius(6.0)
+                text(errm + " — showing what was here before", 12.0)
+                fg(RED)
+            end()
+        }
+
+        // jobs strip
+        jobs := state_str("jobs", "")
+        if jobs != "" {
+            col()
+            fillw()
+            gap(2.0)
+                for _, line := range split(jobs, "\n") {
+                    if line == "" { continue }
+                    parts := split(line, "|")
+                    if len(parts) < 3 { continue }
+                    row()
+                    gap(8.0)
+                        if parts[1] == "run" {
+                            if parts[0] == "up" { text("uploading " + parts[2] + "…", 12.0) }
+                            if parts[0] == "down" { text("downloading " + parts[2] + "…", 12.0) }
+                            fg(C_MUTED)
+                        }
+                        if parts[1] == "done" {
+                            if parts[0] == "up" { text("uploaded " + parts[2], 12.0) }
+                            if parts[0] == "down" { text("saved " + parts[2] + " to Downloads", 12.0) }
+                            fg(C_ACCENT)
+                        }
+                        if parts[1] == "fail" {
+                            text("failed — " + substr(line, len(parts[0]) + 6, len(line)), 12.0)
+                            fg(RED)
+                        }
+                    end()
+                }
+            end()
+        }
+
+        // the listing
+        sv := scroll_view("listing")
+        fill()
+        gap(2.0)
+            raw := state_str("entries", "")
+            ep := state_str("entries_path", "")
+            if raw == "" || ep != state_str("path", "/") {
+                col()
+                fillw()
+                center()
+                pad(40.0)
+                    text("Loading…", 14.0)
+                    fg(C_MUTED)
+                end()
+                animate()
+            } else {
+                r := parse(raw, EntriesResp{})
+                // folders first, then files — people look for their folders first
+                if len(r.entries) == 0 {
+                    col()
+                    fillw()
+                    center()
+                    pad(40.0)
+                    gap(6.0)
+                        text("This folder is empty", 14.0)
+                        text("Drop files here to upload them", 12.0)
+                        fg(C_MUTED)
+                    end()
+                }
+                pass := 0
+                while pass < 2 {
+                    i := 0
+                    while i < len(r.entries) {
+                        e := r.entries[i]
+                        isdir := 0
+                        if e.kind == "folder" { isdir = 1 }
+                        if (pass == 0 && isdir == 1) || (pass == 1 && isdir == 0) {
+                            title := e.name
+                            if isdir == 1 { title = e.name + "/" } else { title = e.name }
+                            if list_item(title, entry_sub(e), false) {
+                                if isdir == 1 {
+                                    navigate(join_path(state_str("path", "/"), e.name))
+                                } else {
+                                    out := downloads_dir() + "/" + e.name
+                                    job_add("down", e.name)
+                                    gui_down(c, g_seq, e.path, out)
+                                }
+                            }
+                        }
+                        i = i + 1
+                    }
+                    pass = pass + 1
+                }
+            }
+        end()
+
+        // bottom strip: back + drop hint + sign out
+        row()
+        fillw()
+        gap(10.0)
+            if state_str("path", "/") != "/" {
+                if button_ghost("up one level") {
+                    p, _n := split_path(state_str("path", "/"))
+                    navigate(p)
+                }
+            }
+            text("Drop files anywhere to upload them here", 11.0)
+            fg(C_MUTED)
+            spacer()
+            if button_ghost("sign out") {
+                c2 := DriveConfig{server: "", email: "", token: "", refresh_token: ""}
+                x := drive_save_config(c2)
+                set_str("entries", "")
+                set_str("path", "/")
+                set_str("jobs", "")
+                g_booted = 0
+            }
+        end()
+    end()
+}
+
+func downloads_dir() (d) {
+    d = env("MACHIN_DRIVE_DOWNLOADS")
+    if d != "" { return }
+    h := env("HOME")
+    if h == "" { h = "/tmp" }
+    if is_dir(h + "/Downloads") { return h + "/Downloads" }
+    return h
+}
+
+// --- frame ---------------------------------------------------------------------
+
+func handle_drops() {
+    n := mdk_drop_count()
+    if n == 0 { return }
+    c := drive_load_config()
+    if c.token == "" { return }
+    parent := state_str("path", "/")
+    i := 0
+    while i < n {
+        p := mdk_drop_path(i)
+        if p != "" && is_dir(p) == false {
+            job_add("up", base_name(p))
+            gui_up(c, g_seq, p, parent)
+        }
+        i = i + 1
+    }
+    animate()
+}
+
+func view() {
+    drain_ops()
+    jobs_maybe_prune()
+
+    c := drive_load_config()
+    signed := 0
+    if c.server != "" && c.token != "" { signed = 1 }
+
+    if signed == 1 && g_booted == 0 {
+        g_booted = 1
+        drive_wake_init()
+        refresh_current()
+    }
+
+    window_title("Drive")
+    if signed == 0 {
+        signin_screen()
+    } else {
+        browser_screen()
+        handle_drops()
+    }
+
+    // keep frames coming while anything is in the air — spinners and strips
+    if jobs_active() > 0 || state_int("login_busy", 0) == 1 { animate() }
+}
