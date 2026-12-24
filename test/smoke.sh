@@ -18,8 +18,8 @@ rm -rf "$W"; mkdir -p "$W"
 export BKN_DATA=$W/bkn.db MACHIN_DRIVE_HOME=$W/home
 
 # --- fixture: drive domain installed into a scratch machin-bkn
-cp ~/ai/bkn/examples/drive/drive.js "$W/drive.js"
-cp ~/ai/bkn/examples/drive/drive-upload.js "$W/drive-upload.js"
+cp "$HERE/vendor/drive.js" "$W/drive.js"
+cp "$HERE/vendor/drive-upload.js" "$W/drive-upload.js"
 $MB script create drive --run-access user --file "$W/drive.js" >/dev/null 2>&1
 $MB script create drive-upload --file "$W/drive-upload.js" >/dev/null 2>&1
 $MB hooks create drive-upload --script drive-upload --max-bytes 26214400 --rate-limit 60 >/dev/null 2>&1
