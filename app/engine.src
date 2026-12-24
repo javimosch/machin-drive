@@ -238,6 +238,31 @@ func drive_op_stat(cfg, path) (value, err) {
     return
 }
 
+// --- share links --------------------------------------------------------------
+// A link is a capability token for one file: anyone holding it can download
+// through the public drive-link hook, no account. The token is returned by
+// link-create exactly once — it is never stored server-side, only its hash.
+
+func drive_op_link_create(cfg, path, password, expiresdays) (value, err) {
+    body := "{\"op\":\"link-create\",\"drive\":" + json(drive_key(cfg)) + ",\"path\":" + json(path)
+    if password != "" { body = body + ",\"password\":" + json(password) }
+    if expiresdays > 0 { body = body + ",\"expires_days\":" + str(expiresdays) }
+    value, err = drive_op(cfg, body + "}")
+    return
+}
+
+func drive_op_links(cfg, path) (value, err) {
+    body := "{\"op\":\"links\",\"drive\":" + json(drive_key(cfg))
+    if path != "" { body = body + ",\"path\":" + json(path) }
+    value, err = drive_op(cfg, body + "}")
+    return
+}
+
+func drive_op_link_revoke(cfg, id) (value, err) {
+    value, err = drive_op(cfg, "{\"op\":\"link-revoke\",\"drive\":" + json(drive_key(cfg)) + ",\"id\":" + json(id) + "}")
+    return
+}
+
 // --- upload -------------------------------------------------------------------
 
 // drive_upload sends localfile into the drive at parent/name through the

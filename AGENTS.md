@@ -94,3 +94,21 @@ budget and later actions never fire.
   secret needs no env: it is generated into the db itself on first use,
   which is why CLI-against-live-db provisioning stays consistent with the
   server.
+
+## Share links (v0.4, 2026-12-24)
+
+CLI verbs `share`/`shares`/`unshare` verified end to end against the local
+fixture: create → recipient resolves through the drive-link hook → signed
+URL → byte-identical download; revoke kills the link ("this link is not
+valid"); the downloads counter increments per resolution. The provisioning
+chain now installs drive-link.js + its hook too (it was missing — links
+could be created but never resolved). GUI: per-file "share" button opens a
+share sheet (plain-words sentence, loopback reachability warning, optional
+password/expiry, copy to clipboard, link list with revoke). **Open issue:**
+the sheet renders correctly but the links worker goroutine never starts when
+spawned from open_share (write_file at the top of the worker never executes)
+while the identical ls spawn path works — unresolved runtime mystery,
+possibly related to machin#954's class of goroutine problems. Also open:
+clicks inside the browser screen do not register under the xvfb shot harness
+even in v0.2 (sign-in screen clicks do) — needs upstream investigation
+before GUI interactions can be harness-verified again.

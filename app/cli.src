@@ -208,6 +208,60 @@ func cmd_mv(a) {
     exit(0)
 }
 
+// share <path> [--password pw] [--expires-days n] — create a share link for
+// one file. The token is printed exactly once; it is never stored server-side.
+func cmd_share(a) {
+    c := must_config()
+    path := cli_positional(a, 0)
+    if path == "" {
+        emit_error(82, "validation_error", "share needs a file path", false, "[]")
+    }
+    pw := cli_flagval(a, "--password")
+    days := 0
+    dstr := cli_flagval(a, "--expires-days")
+    if dstr != "" { days = parse_int(dstr) }
+    v, err := drive_op_link_create(c, path, pw, days)
+    if err != "" { fail_err(err) }
+    tok := json_field(v, ".token")
+    if tok == "" { emit_error(110, "incomplete_reply", "the server did not return a token", true, "[]") }
+    println("{\"ok\":true,\"command\":\"share\",\"path\":" + json(path) + ",\"token\":" + json(tok) + ",\"url\":" + json(share_url(c, tok)) + ",\"password_protected\":" + json_field(v, ".password_protected") + ",\"expires_at\":" + json(json_field(v, ".expires_at")) + ",\"note\":\"the token is shown once — it cannot be recovered later\"}")
+    exit(0)
+}
+
+// shares [path] — list share links, optionally for one file
+func cmd_shares(a) {
+    c := must_config()
+    path := cli_positional(a, 0)
+    v, err := drive_op_links(c, path)
+    if err != "" { fail_err(err) }
+    links, e := json_get(v, ".links")
+    if e != "" { links = "[]" }
+    println("{\"ok\":true,\"command\":\"shares\",\"count\":" + json_field(v, ".count") + ",\"links\":" + links + "}")
+    exit(0)
+}
+
+// unshare <link-id> — revoke; the link stops existing outright
+func cmd_unshare(a) {
+    c := must_config()
+    id := cli_positional(a, 0)
+    if id == "" {
+        emit_error(82, "validation_error", "unshare needs a link id from the shares listing", false, "[]")
+    }
+    v, err := drive_op_link_revoke(c, id)
+    if err != "" { fail_err(err) }
+    println("{\"ok\":true,\"command\":\"unshare\",\"revoked\":" + json(id) + ",\"path\":" + json(json_field(v, ".path")) + "}")
+    exit(0)
+}
+
+// share_url shapes the clickable form of a link: the bkn-drive web face
+// resolves /s/<token>. On a bare bkn server there is no share page — the
+// recipient uses the hook — but the shape is the right one wherever a web
+// face exists, and the server address tells the truth about reachability.
+func share_url(c, tok) (s) {
+    s = c.server + "/s/" + tok
+    return
+}
+
 // quota — usage and limits
 func cmd_quota(a) {
     c := must_config()
@@ -243,7 +297,7 @@ func cli_help() {
     println("{\"ok\":true,\"commands\":[" +
         "\"login --server <url> --email <e> [--password <p>|--password-stdin]\"," +
         "\"ls [path]\",\"up <file> [drive-path]\",\"down <drive-path> [--out <file>]\"," +
-        "\"mkdir <path>\",\"rm <path>\",\"mv <path> <to-folder>\",\"quota\",\"status\"" +
+        "\"mkdir <path>\",\"rm <path>\",\"mv <path> <to-folder>\",\"share <path> [--password pw] [--expires-days n]\",\"shares [path]\",\"unshare <link-id>\",\"quota\",\"status\"" +
         "],\"version\":" + json(VERSION) + "}")
     exit(0)
 }
@@ -267,6 +321,9 @@ export func mdk_cli() (rc) {
     if cmd == "mkdir" { cmd_mkdir(a) }
     if cmd == "rm" { cmd_rm(a) }
     if cmd == "mv" { cmd_mv(a) }
+    if cmd == "share" { cmd_share(a) }
+    if cmd == "shares" { cmd_shares(a) }
+    if cmd == "unshare" { cmd_unshare(a) }
     if cmd == "quota" { cmd_quota(a) }
     if cmd == "status" { cmd_status(a) }
     if cmd == "local" {

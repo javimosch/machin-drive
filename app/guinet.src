@@ -85,3 +85,28 @@ func gui_rm(cfg, seq, path)      { go opw_rm(cfg, seq, path) }
 func gui_quota(cfg, seq)         { go opw_quota(cfg, seq) }
 func gui_down(cfg, seq, path, outfile) { go opw_down(cfg, seq, path, outfile) }
 func gui_up(cfg, seq, local, parent)   { go opw_up(cfg, seq, local, parent) }
+
+// --- share-link workers ---------------------------------------------------------
+
+func opw_linkcreate(cfg, seq, path, password, expiresdays) {
+    v, err := drive_op_link_create(cfg, path, password, expiresdays)
+    op_emit(seq, "linkcreate", path, v, err)
+}
+
+func opw_links(cfg, seq, path) {
+    x := system("echo worker-start >> /tmp/linkdbg.log")
+    _ = x
+    v, err := drive_op_links(cfg, path)
+    x2 := system("echo worker-done-err=" + err + " >> /tmp/linkdbg.log")
+    _ = x2
+    op_emit(seq, "links", path, v, err)
+}
+
+func opw_linkrevoke(cfg, seq, id) {
+    v, err := drive_op_link_revoke(cfg, id)
+    op_emit(seq, "linkrevoke", id, v, err)
+}
+
+func gui_linkcreate(cfg, seq, path, password, expiresdays) { go opw_linkcreate(cfg, seq, path, password, expiresdays) }
+func gui_links(cfg, seq, path)                             { go opw_links(cfg, seq, path) }
+func gui_linkrevoke(cfg, seq, id)                          { go opw_linkrevoke(cfg, seq, id) }

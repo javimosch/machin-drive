@@ -84,6 +84,11 @@ func local_install_domain() (err) {
     if cerr != "" && index(out, "\"ok\":true") < 0 { err = "installing the upload hook script failed: " + out  return }
     out, cerr = local_cli("hooks create drive-upload --script drive-upload --max-bytes 26214400 --rate-limit 60")
     if cerr != "" && index(out, "\"ok\":true") < 0 { err = "creating the upload hook failed: " + out  return }
+    if write_file(tmpd + "/drive-link.js", drive_link_js()) < 0 { err = "could not write the drive domain files"  return }
+    out, cerr = local_cli("script create drive-link --file '" + tmpd + "/drive-link.js'")
+    if cerr != "" && index(out, "\"ok\":true") < 0 { err = "installing the share-link script failed: " + out  return }
+    out, cerr = local_cli("hooks create drive-link --script drive-link --max-bytes 4096 --rate-limit 30")
+    if cerr != "" && index(out, "\"ok\":true") < 0 { err = "creating the share-link hook failed: " + out  return }
     out, cerr = local_cli("files ns create drive-blobs --signing-key auto")
     if cerr != "" && index(out, "\"ok\":true") < 0 { err = "creating the file store failed: " + out  return }
     return

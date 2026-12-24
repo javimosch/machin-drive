@@ -3,6 +3,19 @@
 // the state store already holds. Files live in exactly one place — the
 // drive — so there is no conflict logic here at all.
 
+type ShareLink struct {
+    id string
+    path string
+    name string
+    created_at string
+    expires_at string
+    password_protected bool
+    downloads int
+    revoked string
+}
+
+type LinksResp struct { links []ShareLink }
+
 type EntriesResp struct { drive string  path string  count int  entries []DriveEntry }
 
 var INK = 0x18183CFF
@@ -45,6 +58,38 @@ func apply_op(ev) {
     }
     if ev.kind == "mkdir" || ev.kind == "rm" {
         if ev.err != "" { set_str("err", ev.err) } else { refresh_current() }
+        return
+    }
+    if ev.kind == "linkcreate" {
+        set_int("share_busy", 0)
+        if ev.err != "" {
+            set_str("share_err", ev.err)
+        } else {
+            set_str("share_err", "")
+            // the token is shown once, here, and never stored anywhere by us
+            set_str("share_newlink", ev.data)
+            // refresh the list so the new link appears with its count
+            c2 := drive_load_config()
+            gui_links(c2, g_seq, state_str("share_path", ""))
+        }
+        animate()
+        return
+    }
+    if ev.kind == "links" {
+        set_int("share_busy", 0)
+        if ev.err != "" { set_str("share_err", ev.err) } else {
+            set_str("share_err", "")
+            set_str("share_links", ev.data)
+        }
+        animate()
+        return
+    }
+    if ev.kind == "linkrevoke" {
+        if ev.err != "" { set_str("share_err", ev.err) } else {
+            c3 := drive_load_config()
+            gui_links(c3, g_seq, state_str("share_path", ""))
+        }
+        animate()
         return
     }
     if ev.kind == "login" {
@@ -243,7 +288,145 @@ func entry_sub(e) (s) {
     return
 }
 
+// open_share switches the browser into the share sheet for one file.
+func open_share(path, name) {
+    set_str("share_path", path)
+    set_str("share_name", name)
+    set_str("share_err", "")
+    set_str("share_newlink", "")
+    set_str("share_links", "")
+    set_int("share_busy", 1)
+    c := drive_load_config()
+    gui_links(c, g_seq, path)
+}
+
+func share_screen() {
+    c := drive_load_config()
+    path := state_str("share_path", "")
+    name := state_str("share_name", path)
+
+    col()
+    fill()
+    pad(16.0)
+    gap(12.0)
+        row()
+        fillw()
+        gap(10.0)
+            text("Share", 20.0)
+            bold()
+            text(name, 14.0)
+            fg(C_MUTED)
+            spacer()
+            if button_ghost("back") {
+                set_str("share_path", "")
+            }
+        end()
+
+        para("Anyone with this link can download the file — no account needed. The link stops working when you delete it here.", 13.0)
+        fg(C_MUTED)
+        // honesty about reachability: a loopback server cannot hand files to
+        // anyone off this machine, and saying so is kinder than a dead link
+        if index(c.server, "127.0.0.1") >= 0 || index(c.server, "localhost") >= 0 {
+            para("This drive lives on this computer — a link only works for people who can reach this computer.", 12.0)
+            fg(0xE0A050FF)
+        }
+
+        errm := state_str("share_err", "")
+        if errm != "" {
+            text(errm, 12.0)
+            fg(RED)
+        }
+
+        // a freshly created link: the one moment the token exists anywhere
+        nl := state_str("share_newlink", "")
+        if nl != "" {
+            tok := json_field(nl, ".token")
+            card()
+            fillw()
+            pad(10.0)
+            gap(6.0)
+                text("Your new link — copy it now, it is shown only once:", 12.0)
+                fg(C_MUTED)
+                row()
+                gap(8.0)
+                    text(c.server + "/s/" + tok, 13.0)
+                    if button("Copy link") {
+                        mdk_set_clipboard(c.server + "/s/" + tok)
+                        set_str("share_copied", "1")
+                    }
+                end()
+                if state_str("share_copied", "") == "1" {
+                    text("copied — paste it anywhere", 11.0)
+                    fg(C_ACCENT)
+                }
+                if json_field(nl, ".password_protected") == "true" {
+                    text("password protected — the recipient needs the password too", 11.0)
+                    fg(C_MUTED)
+                }
+            end()
+        }
+
+        // create form — password and expiry are options, not obligations
+        row()
+        gap(8.0)
+            pw := text_field("share_pw", "add a password… (optional)")
+            width(220.0)
+            days := text_field("share_days", "expires in days… (optional)")
+            width(180.0)
+            if state_int("share_busy", 0) == 1 {
+                text("working…", 12.0)
+                fg(C_MUTED)
+            } else if button("Create link") {
+                dnum := 0
+                if trim(days) != "" { dnum = parse_int(trim(days)) }
+                set_int("share_busy", 1)
+                set_str("share_newlink", "")
+                set_str("share_copied", "")
+                set_str("share_err", "")
+                gui_linkcreate(c, g_seq, path, trim(pw), dnum)
+            }
+        end()
+
+        divider()
+        text("Links for this file", 13.0)
+        bold()
+        raw := state_str("share_links", "")
+        if raw == "" {
+            text("loading…", 12.0)
+            fg(C_MUTED)
+        } else {
+            cnt := parse(json_field(raw, ".count"), 0)
+            if cnt == 0 {
+                text("none yet — the one you create appears here", 12.0)
+                fg(C_MUTED)
+            }
+            links, e2 := json_get(raw, ".links")
+            _ = e2
+            arr := parse(links, LinksResp{})
+            for _, l := range arr.links {
+                row()
+                fillw()
+                gap(8.0)
+                    sub := str(l.downloads) + " downloads"
+                    if l.expires_at != "" { sub = sub + " · expires " + l.expires_at }
+                    if l.password_protected { sub = sub + " · password" }
+                    ic2 := col()
+                    fill()
+                        text("link ··· " + substr(l.id, 0, 8), 13.0)
+                        text(sub, 11.0)
+                        fg(C_MUTED)
+                    end()
+                    if button_ghost("revoke") {
+                        gui_linkrevoke(c, g_seq, l.id)
+                    }
+                end()
+            }
+        }
+    end()
+}
+
 func browser_screen() {
+    if state_str("share_path", "") != "" { share_screen()  return }
     c := drive_load_config()
 
     col()
@@ -350,14 +533,32 @@ func browser_screen() {
                         if (pass == 0 && isdir == 1) || (pass == 1 && isdir == 0) {
                             title := e.name
                             if isdir == 1 { title = e.name + "/" } else { title = e.name }
-                            if list_item(title, entry_sub(e), false) {
-                                if isdir == 1 {
+                            if isdir == 1 {
+                                if list_item(title, entry_sub(e), false) {
                                     navigate(join_path(state_str("path", "/"), e.name))
-                                } else {
-                                    out := downloads_dir() + "/" + e.name
-                                    job_add("down", e.name)
-                                    gui_down(c, g_seq, e.path, out)
                                 }
+                            } else {
+                                // files carry two verbs: the row downloads, the
+                                // trailing button opens the share sheet
+                                row()
+                                fillw()
+                                gap(6.0)
+                                    ic := col()
+                                    fill()
+                                        text(title, 14.0)
+                                        text(entry_sub(e), 12.0)
+                                        fg(C_MUTED)
+                                    end()
+                                    if hovered(ic) { mdk_cursor(2) }
+                                    if clicked(ic) {
+                                        out := downloads_dir() + "/" + e.name
+                                        job_add("down", e.name)
+                                        gui_down(c, g_seq, e.path, out)
+                                    }
+                                    if button_ghost("share") {
+                                        open_share(e.path, e.name)
+                                    }
+                                end()
                             }
                         }
                         i = i + 1

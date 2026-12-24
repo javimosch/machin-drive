@@ -14,7 +14,7 @@ machin framework httpstream.src > app/zzfw_httpstream.src
 python3 - <<'PY'
 import json
 out = []
-for name, f in [("drive_js", "vendor/drive.js"), ("drive_upload_js", "vendor/drive-upload.js")]:
+for name, f in [("drive_js", "vendor/drive.js"), ("drive_upload_js", "vendor/drive-upload.js"), ("drive_link_js", "vendor/drive-link.js")]:
     out.append(f"func {name}() (s) {{")
     out.append("    s = " + json.dumps(open(f).read(), ensure_ascii=False))
     out.append("}")
