@@ -172,6 +172,26 @@ func drive_login(server, email, password) (tok, refresh, err) {
     return
 }
 
+// drive_refresh exchanges the refresh token for a fresh pair and persists
+// them. Access tokens live 15 minutes in bkn — without this every session
+// dies a quarter of an hour after sign-in. Returns the updated config.
+func drive_refresh(cfg) (out, err) {
+    out = cfg
+    err = ""
+    if cfg.refresh_token == "" { err = "no refresh token stored — sign in again"  return }
+    body := "{\"refresh_token\":" + json(cfg.refresh_token) + "}"
+    resp, status, ok := http_json("POST", cfg.server + "/v1/auth/refresh", "", body)
+    if ok == 0 { err = "could not reach the server"  return }
+    if status != 200 { err = "the sign-in has expired — sign in again"  return }
+    tok := json_field(resp, ".tokens.access_token")
+    ref := json_field(resp, ".tokens.refresh_token")
+    if tok == "" { err = "the sign-in has expired — sign in again"  return }
+    out.token = tok
+    if ref != "" { out.refresh_token = ref }
+    drive_save_config(out)
+    return
+}
+
 // --- drive ops ---------------------------------------------------------------
 
 // drive_key returns the caller's own drive key, resolved from the token.
@@ -188,7 +208,15 @@ func drive_op(cfg, opjson) (value, err) {
     err = ""
     resp, status, ok := http_json("POST", cfg.server + "/v1/script/drive/run", cfg.token, opjson)
     if ok == 0 { err = "could not reach the server"  return }
-    if status == 401 || status == 403 { err = "the sign-in has expired — sign in again"  return }
+    if status == 401 || status == 403 {
+        // access tokens live 15 minutes — refresh once and retry before
+        // giving up; only a failed refresh is really "sign in again"
+        rc, rerr := drive_refresh(cfg)
+        if rerr != "" { err = rerr  return }
+        resp, status, ok = http_json("POST", cfg.server + "/v1/script/drive/run", rc.token, opjson)
+        if ok == 0 { err = "could not reach the server"  return }
+        if status == 401 || status == 403 { err = "the sign-in has expired — sign in again"  return }
+    }
     if status != 200 { err = "the server answered status " + str(status)  return }
     okf := json_field(resp, ".ok")
     if okf != "true" {
@@ -278,7 +306,13 @@ func drive_upload(cfg, parent, name, filebytes, ctype) (err) {
         "\",\"content_type\":" + json(ctype) + "}"
     resp, status, ok := http_json("POST", cfg.server + "/v1/hooks/drive-upload", cfg.token, body)
     if ok == 0 { err = "could not reach the server"  return }
-    if status == 401 || status == 403 { err = "the sign-in has expired — sign in again"  return }
+    if status == 401 || status == 403 {
+        rc, rerr := drive_refresh(cfg)
+        if rerr != "" { err = rerr  return }
+        resp, status, ok = http_json("POST", cfg.server + "/v1/hooks/drive-upload", rc.token, body)
+        if ok == 0 { err = "could not reach the server"  return }
+        if status == 401 || status == 403 { err = "the sign-in has expired — sign in again"  return }
+    }
     if status == 413 { err = "the file is larger than the server's upload limit"  return }
     // the hook answers 201 Created — anything 2xx is success
     if status < 200 || status >= 300 {
