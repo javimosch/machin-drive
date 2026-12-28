@@ -94,11 +94,7 @@ func opw_linkcreate(cfg, seq, path, password, expiresdays) {
 }
 
 func opw_links(cfg, seq, path) {
-    x := system("echo worker-start >> /tmp/linkdbg.log")
-    _ = x
     v, err := drive_op_links(cfg, path)
-    x2 := system("echo worker-done-err=" + err + " >> /tmp/linkdbg.log")
-    _ = x2
     op_emit(seq, "links", path, v, err)
 }
 

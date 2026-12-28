@@ -76,6 +76,28 @@ budget and later actions never fire.
   address. That is THE v0.3 product gap (local machin-bkn auto-start +
   self-provisioned user).
 
+## v0.1.1 (2026-12-28) — drag-crash fix + upload button
+
+- **The v0.1.0 segfault on real drag-and-drop** was not in the app at all:
+  host.c SDL_free'd e.drop.data, which SDL3 allocates as temporary memory
+  and frees itself — a double-free whose heap corruption surfaced mid-upload
+  (heaviest allocation churn). Fixed upstream in machin-desktop#15. The
+  scripted-drop harness never caught it because it injected plain SDL_strdup
+  memory where the free was legal; the harness now injects through
+  SDL_CreateTemporaryString, so the scripted path carries real-drop ownership
+  semantics. Lesson: a harness that doesn't reproduce production memory
+  ownership proves nothing about memory bugs.
+- **Upload button**: zenity runs DETACHED, never in a goroutine (machin#954
+  exec-in-goroutine deadlock). system() on the UI thread with a backgrounded
+  `(zenity …; echo done > marker) &` returns in milliseconds; the frame loop
+  polls for the marker and spawns one upload worker per picked path. Cancel
+  is just an empty list. Verified end to end under xvfb.
+- **XDG_DATA_DIRS trap when testing GUI children**: agent shells export a
+  broken XDG_DATA_DIRS (leading colon, no /usr/share) — gdk-pixbuf then
+  can't sniff PNGs and GTK apps (zenity included) die with
+  ensure_surface_for_gicon. Export the gnome-session value before xvfb
+  tests. Real desktop launches are unaffected.
+
 - machin's `exec`/`system` **deadlock inside goroutines** (filed upstream as
   javimosch/machin#954): the local-provisioning chain originally ran in a
   worker goroutine and stalled forever at the first CLI call while the same

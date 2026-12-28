@@ -563,7 +563,7 @@ func browser_screen() {
             }
         end()
 
-        // bottom strip: back + drop hint + sign out
+        // bottom strip: back + upload + drop hint + sign out
         row()
         fillw()
         gap(10.0)
@@ -573,7 +573,13 @@ func browser_screen() {
                     navigate(p)
                 }
             }
-            text("Drop files anywhere to upload them here", 11.0)
+            if state_int("picker_open", 0) == 1 {
+                text("choosing files…", 12.0)
+                fg(C_MUTED)
+            } else if button("upload files") {
+                picker_launch()
+            }
+            text("or drop them anywhere", 11.0)
             fg(C_MUTED)
             spacer()
             if button_ghost("sign out") {
@@ -599,15 +605,13 @@ func downloads_dir() (d) {
 
 // --- frame ---------------------------------------------------------------------
 
-func handle_drops() {
-    n := mdk_drop_count()
-    if n == 0 { return }
+func upload_paths(paths) {
     c := drive_load_config()
     if c.token == "" { return }
     parent := state_str("path", "/")
     i := 0
-    while i < n {
-        p := mdk_drop_path(i)
+    while i < len(paths) {
+        p := paths[i]
         if p != "" && is_dir(p) == false {
             job_add("up", base_name(p))
             gui_up(c, g_seq, p, parent)
@@ -615,6 +619,64 @@ func handle_drops() {
         i = i + 1
     }
     animate()
+}
+
+func handle_drops() {
+    n := mdk_drop_count()
+    if n == 0 { return }
+    paths := []string{}
+    i := 0
+    while i < n {
+        paths = append(paths, mdk_drop_path(i))
+        i = i + 1
+    }
+    upload_paths(paths)
+}
+
+// --- file-picker upload ---------------------------------------------------------
+// zenity runs detached, never in a goroutine: exec/system inside a goroutine
+// deadlocks (machin#954). system() on the UI thread with a backgrounded shell
+// returns at once; the picker writes its list and a .done marker, and the
+// frame loop picks the result up whenever it appears — no blocking, no modal
+// freeze, cancel is just an empty list.
+
+func picker_out(tok) { return "/tmp/machin-drive-pick-" + tok + ".out" }
+func picker_done(tok) { return "/tmp/machin-drive-pick-" + tok + ".done" }
+
+func picker_launch() {
+    if state_int("picker_open", 0) == 1 { return }
+    if system("which zenity >/dev/null 2>&1") != 0 {
+        set_str("err", "the file chooser is not available on this computer — drop files onto the window instead")
+        return
+    }
+    tok := str(mdk_frame_no()) + "-" + env("USER")
+    set_str("picker_tok", tok)
+    set_int("picker_open", 1)
+    x := system("rm -f '" + picker_out(tok) + "' '" + picker_done(tok) + "'")
+    _ = x
+    // zenity's newline separator is a real newline embedded in the command —
+    // filenames with newlines in them are the cost, and they are vanishingly rare
+    cmd := "(zenity --file-selection --multiple --separator='\n' --title='Choose files to upload'" +
+        " > '" + picker_out(tok) + "' 2>/dev/null; echo done > '" + picker_done(tok) + "') >/dev/null 2>&1 &"
+    y := system(cmd)
+    _ = y
+    animate()
+}
+
+func picker_poll() {
+    if state_int("picker_open", 0) == 0 { return }
+    tok := state_str("picker_tok", "")
+    if file_size(picker_done(tok)) < 0 { return }   // still choosing
+    out := read_file(picker_out(tok))
+    z := system("rm -f '" + picker_out(tok) + "' '" + picker_done(tok) + "'")
+    _ = z
+    set_int("picker_open", 0)
+    if trim(out) == "" { return }   // cancelled — nothing to do
+    paths := []string{}
+    for _, line := range split(out, "\n") {
+        if line != "" { paths = append(paths, line) }
+    }
+    upload_paths(paths)
 }
 
 func view() {
@@ -643,8 +705,10 @@ func view() {
     } else {
         browser_screen()
         handle_drops()
+        picker_poll()
     }
 
-    // keep frames coming while anything is in the air — spinners and strips
-    if jobs_active() > 0 || state_int("login_busy", 0) == 1 { animate() }
+    // keep frames coming while anything is in the air — spinners, strips,
+    // and the detached file chooser, whose answer arrives whenever it does
+    if jobs_active() > 0 || state_int("login_busy", 0) == 1 || state_int("picker_open", 0) == 1 { animate() }
 }
