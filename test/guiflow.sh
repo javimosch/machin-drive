@@ -96,7 +96,7 @@ run() { # run <name> <frames> <actions...>
 # action bar buttons sit around y551; bottom strip at y604.
 
 # --- 1. click selects; action-bar download writes into the zenity-chosen dir
-run sel 260 --wait 50 --click 450 145 --wait 15 --click 165 551 --wait 150
+run sel 260 --wait 50 --click 450 145 --wait 15 --click 270 551 --wait 150
 chk "single download lands in chosen dir" "$(cat "$W/dl/c.txt" 2>/dev/null)" "gamma"
 
 # --- 2. shift+click ranges the selection; zip of all three lands with bytes

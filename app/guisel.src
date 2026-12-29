@@ -98,7 +98,7 @@ func is_dblclick(path) (r) {
     r = 0
     now := mdk_time()
     if state_str("lc_path", "") == path {
-        if now - state_f("lc_t", 0.0) < 0.45 { r = 1 }
+        if now - state_f("lc_t", 0.0) < 0.6 { r = 1 }
     }
     set_str("lc_path", path)
     set_f("lc_t", now)

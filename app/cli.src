@@ -4,7 +4,7 @@
 // opens the window (when it exists). Output contract: JSON on stdout,
 // typed errors, semantic exit codes — stderr for diagnostics only.
 
-var VERSION = "0.1.0"
+var VERSION = drive_version()
 
 func emit_error(code, etype, message, recoverable, suggestions) {
     println("{\"ok\":false,\"error\":{\"code\":" + str(code) +

@@ -20,5 +20,19 @@ for name, f in [("drive_js", "vendor/drive.js"), ("drive_upload_js", "vendor/dri
     out.append("}")
 open("app/zzscripts.src", "w").write("\n".join(out) + "\n")
 PY
+# version stamp: generated, not committed — git describe on dev/release
+# builds, MACHIN_DRIVE_VERSION override for anything exotic
+python3 - <<'PY2'
+import json, os, subprocess
+v = os.environ.get("MACHIN_DRIVE_VERSION", "")
+if not v:
+    try:
+        v = subprocess.run(["git","describe","--tags","--always","--dirty"], capture_output=True, text=True).stdout.strip()
+    except Exception:
+        v = ""
+if not v:
+    v = "unknown"
+open("app/zzversion.src","w").write("func drive_version() (s) {\n    s = " + json.dumps(v) + "\n}\n")
+PY2
 MACHIN="${MACHIN:-machin}" "${MDK_DESKTOP:-$HOME/ai/machin-desktop}/mdk" build app -o "$out"
 echo "built: $(ls -la "$out" | awk '{print $5, $9}')"

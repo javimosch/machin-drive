@@ -531,6 +531,21 @@ func browser_screen() {
                     r2 := parse(state_str("entries", ""), EntriesResp{})
                     fps := sel_file_paths(r2.entries)
                     if len(fps) == 1 {
+                        // double-click is the fast path, but it depends on
+                        // click timing — the button is the sure one
+                        i2 := 0
+                        while i2 < len(r2.entries) {
+                            e2 := r2.entries[i2]
+                            if e2.path == fps[0] && e2.kind != "folder" {
+                                if preview_kind(e2.name) != "" && e2.size < PREVIEW_MAX_BYTES {
+                                    if button("preview") {
+                                        sel_clear()
+                                        preview_begin(e2.path, e2.name)
+                                    }
+                                }
+                            }
+                            i2 = i2 + 1
+                        }
                         if button("download") {
                             start_downloads(fps)
                         }
@@ -573,6 +588,8 @@ func browser_screen() {
             text("or drop them anywhere", 11.0)
             fg(C_MUTED)
             spacer()
+            text(drive_version(), 10.0)
+            fg(C_MUTED)
             if button_ghost("sign out") {
                 c2 := DriveConfig{server: "", email: "", token: "", refresh_token: ""}
                 x := drive_save_config(c2)
