@@ -96,11 +96,11 @@ run() { # run <name> <frames> <actions...>
 # action bar buttons sit around y551; bottom strip at y604.
 
 # --- 1. click selects; action-bar download writes into the zenity-chosen dir
-run sel 260 --wait 50 --click 450 145 --wait 15 --click 270 551 --wait 150
+run sel 260 --wait 50 --click 450 158 --wait 15 --click 270 551 --wait 150
 chk "single download lands in chosen dir" "$(cat "$W/dl/c.txt" 2>/dev/null)" "gamma"
 
 # --- 2. shift+click ranges the selection; zip of all three lands with bytes
-run zip 400 --wait 50 --click 450 145 --wait 10 --clickm 450 259 shift --wait 15 --click 200 551 --wait 250
+run zip 400 --wait 50 --click 450 158 --wait 10 --clickm 450 230 shift --wait 15 --click 200 551 --wait 250
 Z=$(ls "$W/dl"/drive-files-*.zip 2>/dev/null | head -1)
 chk "zip landed in chosen dir" "$([ -n "$Z" ] && echo yes)" "yes"
 if [ -n "$Z" ]; then
@@ -111,7 +111,7 @@ if [ -n "$Z" ]; then
 fi
 
 # --- 3. double-click a folder navigates into it
-run nav 200 --wait 50 --click 450 92 --click 450 92 --wait 100
+run nav 200 --wait 50 --click 450 122 --click 450 122 --wait 100
 python3 - "$W/nav.ppm" <<'PY' >/dev/null 2>&1
 PY
 # the breadcrumb is in the title bar; check via a cheap proxy: entries for /
@@ -121,7 +121,7 @@ chk "nav shot written" "$([ -s "$W/nav.ppm" ] && echo yes)" "yes"
 
 # --- 3b. previews: double-click opens the overlay; pixels prove the decode
 # inside /Docs: notes.txt row0 ~y92, img.png row1 ~y145 (notes is newer)
-run previmg 400 --wait 50 --click 450 92 --click 450 92 --wait 60 --click 450 145 --click 450 145 --wait 200
+run previmg 400 --wait 50 --click 450 122 --click 450 122 --wait 60 --click 450 158 --click 450 158 --wait 200
 python3 - "$W/previmg.ppm" <<'PY' > "$W/pxresult"
 import sys
 d = open(sys.argv[1], 'rb').read()
@@ -140,7 +140,7 @@ PY
 chk "image preview decodes (red half visible)" "$(cat "$W/pxresult" 2>/dev/null | awk '{print $1}')" "red"
 chk "image preview decodes (green half visible)" "$(cat "$W/pxresult" 2>/dev/null | awk '{print $2}')" "green"
 
-run prevtxt 400 --wait 50 --click 450 92 --click 450 92 --wait 60 --click 450 92 --click 450 92 --wait 200
+run prevtxt 400 --wait 50 --click 450 122 --click 450 122 --wait 60 --click 450 122 --click 450 122 --wait 200
 python3 - "$W/prevtxt.ppm" <<'PY' > "$W/txtresult"
 import sys
 d = open(sys.argv[1], 'rb').read()
@@ -160,11 +160,11 @@ chk "text preview renders content" "$(cat "$W/txtresult" 2>/dev/null | awk '{pri
 
 
 # --- 4. delete flow: select all three files, delete, confirm — bin, not gone
-run del 400 --wait 50 --click 450 145 --wait 10 --clickm 450 259 shift --wait 15 --click 320 551 --wait 15 --click 330 551 --wait 200
+run del 400 --wait 50 --click 450 158 --wait 10 --clickm 450 230 shift --wait 15 --click 320 551 --wait 15 --click 330 551 --wait 200
 chk "files left the listing" "$(lsv /)" "['Docs']"
 
 # --- 5. new folder: open the inline form, type, create
-run nf 300 --wait 50 --click 205 604 --wait 20 --type Pictures --wait 10 --click 330 558 --wait 150
+run nf 300 --wait 50 --click 700 80 --wait 20 --type Pictures --wait 10 --click 330 565 --wait 150
 chk "new folder created server-side" "$(lsv /)" "['Docs', 'Pictures']"
 
 # --- 7. folder drop: the whole tree replicates server-side, bytes included

@@ -317,21 +317,69 @@ func browser_screen() {
     fill()
     pad(16.0)
     gap(10.0)
-        // top bar
+        // titlebar: whose drive, on which server — the mockups put identity
+        // here, not in a settings page people never open
         row()
         fillw()
-        gap(10.0)
-            text("Drive", 20.0)
+        gap(8.0)
+            col()
+            size(10.0, 10.0)
+            radius(5.0)
+            bg(C_ACCENT)
+            end()
+            text("Drive — " + c.email + "'s files", 15.0)
             bold()
-            path := state_str("path", "/")
-            text(path, 14.0)
+            srv := c.server
+            if has_prefix(srv, "http://") { srv = substr(srv, 7, len(srv)) }
+            if has_prefix(srv, "https://") { srv = substr(srv, 8, len(srv)) }
+            text("on " + srv, 12.0)
             fg(C_MUTED)
             spacer()
-            qt := quota_text()
-            if qt != "" {
-                badge(qt, C_ACCENT)
-            }
             if button_ghost("refresh") { g_ls_flight = 0  refresh_current() }
+        end()
+
+        // toolbar: where am I on the left, the two ways files arrive on the right
+        row()
+        fillw()
+        gap(8.0)
+            hc := row()
+            center()
+                text("Home", 13.0)
+                bold()
+            end()
+            if hovered(hc) { mdk_cursor(2) }
+            if clicked(hc) { navigate("/") }
+            path := state_str("path", "/")
+            if path != "/" {
+                segs := split(path, "/")
+                i9 := 0
+                depth := ""
+                while i9 < len(segs) {
+                    if segs[i9] != "" {
+                        depth = depth + "/" + segs[i9]
+                        sc := row()
+                        center()
+                            text("/ " + segs[i9], 13.0)
+                            fg(C_MUTED)
+                        end()
+                        if hovered(sc) { mdk_cursor(2) }
+                        dtarget := depth
+                        if clicked(sc) { navigate(dtarget) }
+                    }
+                    i9 = i9 + 1
+                }
+            }
+            spacer()
+            if state_int("picker_open", 0) == 1 {
+                text("choosing…", 12.0)
+                fg(C_MUTED)
+            } else if button_ghost("new folder") {
+                if state_int("nf_open", 0) == 1 { set_int("nf_open", 0) } else { set_int("nf_open", 1)  focus("nf_name") }
+                animate()
+            }
+            if button("upload files") {
+                picker_launch("up")
+            }
         end()
 
         // error strip — stale entries stay visible under it, never a blank page
@@ -339,11 +387,15 @@ func browser_screen() {
         if errm != "" {
             row()
             fillw()
-            pad(8.0)
-            bg(0xF5D7CEFF)
-            radius(6.0)
-                text(errm + " — showing what was here before", 12.0)
-                fg(RED)
+            padxy(10.0, 8.0)
+            bg(0xFDF0ECFF)
+            radius(7.0)
+            border(1.0, 0xE8C4B8FF)
+            gap(8.0)
+                text("⚠ " + errm + " — showing files as they were last seen", 12.0)
+                fg(0x8A4A2FFF)
+                spacer()
+                if button_ghost("try again") { g_ls_flight = 0  refresh_current() }
             end()
         }
 
@@ -446,29 +498,39 @@ func browser_screen() {
                             row()
                             fillw()
                             gap(6.0)
-                                ic := col()
+                                ic := row()
                                 fill()
-                                padxy(12.0, 10.0)
+                                padxy(12.0, 7.0)
                                 radius(8.0)
-                                gap(2.0)
+                                gap(10.0)
                                 if sel_has(e.path) == 1 {
                                     bg(C_SURFACE2)
                                     border(1.0, C_ACCENT)
                                 } else if hovered(ic) {
-                                    bg(0x1F1F26FF)
+                                    bg(0xEFE9DAFF)
                                 }
                                 if hovered(ic) { mdk_cursor(2) }
-                                text(title, 14.0)
-                                text(entry_sub(e), 12.0)
-                                fg(C_MUTED)
+                                if isdir == 1 {
+                                    glyph_folder()
+                                } else if is_image_name(e.name) == 1 {
+                                    glyph_image()
+                                } else {
+                                    glyph_file()
+                                }
+                                text(title, 13.5)
+                                spacer()
+                                if isdir == 0 {
+                                    text(human_bytes(e.size), 11.5)
+                                    fg(C_MUTED)
+                                }
+                                rt := rel_time(e.updated_at)
+                                if rt != "" {
+                                    text(rt, 11.5)
+                                    fg(C_MUTED)
+                                }
                                 end()
                                 if clicked(ic) {
                                     entry_click(e, isdir, order)
-                                }
-                                if isdir == 0 {
-                                    if button_ghost("share") {
-                                        open_share(e.path, e.name)
-                                    }
                                 }
                             end()
                         }
@@ -549,6 +611,17 @@ func browser_screen() {
                         if button("download") {
                             start_downloads(fps)
                         }
+                        i3 := 0
+                        while i3 < len(r2.entries) {
+                            e3 := r2.entries[i3]
+                            if e3.path == fps[0] && e3.kind != "folder" {
+                                if button_ghost("share") {
+                                    sel_clear()
+                                    open_share(e3.path, e3.name)
+                                }
+                            }
+                            i3 = i3 + 1
+                        }
                     }
                     if len(fps) >= 2 {
                         if button("download as zip") {
@@ -565,29 +638,48 @@ func browser_screen() {
             end()
         }
 
-        // bottom strip: back + upload + new folder + drop hint + sign out
+        // statusbar — the footer the mockups draw: what is here, how much
+        // room is left, the build stamp for telling versions apart
         row()
         fillw()
         gap(10.0)
-            if state_str("path", "/") != "/" {
-                if button_ghost("up one level") {
-                    p, _n := split_path(state_str("path", "/"))
-                    navigate(p)
-                }
-            }
-            if state_int("picker_open", 0) == 1 {
-                text("choosing…", 12.0)
-                fg(C_MUTED)
-            } else if button("upload files") {
-                picker_launch("up")
-            }
-            if button_ghost("new folder") {
-                if state_int("nf_open", 0) == 1 { set_int("nf_open", 0) } else { set_int("nf_open", 1)  focus("nf_name") }
-                animate()
-            }
-            text("or drop them anywhere", 11.0)
+            nitems := 0
+            er := parse(state_str("entries", ""), EntriesResp{})
+            if state_str("entries_path", "") == state_str("path", "/") { nitems = len(er.entries) }
+            if nitems == 1 { text("1 item", 11.5) } else { text(str(nitems) + " items", 11.5) }
+            fg(C_MUTED)
+            text("— drop files anywhere to upload", 11.0)
             fg(C_MUTED)
             spacer()
+            q := state_str("quota", "")
+            if q != "" {
+                used := int(parse(json_field(q, ".usage.used_bytes"), 0))
+                maxb := int(parse(json_field(q, ".limits.max_storage_bytes"), 0))
+                if maxb > 0 {
+                    qt := human_bytes(used) + " of " + human_bytes(maxb) + " used"
+                    frac := float(used) / float(maxb)
+                    // amber early, so the wall is never discovered mid-upload
+                    barcol := C_ACCENT
+                    if frac > 0.85 { barcol = 0xB0703CFF }
+                    if frac > 0.85 { qt = qt + " — almost full" }
+                    text(qt, 11.5)
+                    fg(C_MUTED)
+                    col()
+                    size(120.0, 5.0)
+                    radius(2.5)
+                    bg(C_BORDER)
+                        wpx := 120.0 * frac
+                        if wpx < 2.0 && used > 0 { wpx = 2.0 }
+                        if used > 0 {
+                            col()
+                            size(wpx, 5.0)
+                            radius(2.5)
+                            bg(barcol)
+                            end()
+                        }
+                    end()
+                }
+            }
             text(drive_version(), 10.0)
             fg(C_MUTED)
             if button_ghost("sign out") {
@@ -646,6 +738,7 @@ func handle_drops() {
 }
 
 func view() {
+    apply_theme()
     drain_ops()
     jobs_maybe_prune()
 

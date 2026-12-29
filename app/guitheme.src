@@ -1,0 +1,188 @@
+// guitheme.src — the mockups' house style: warm paper, green accent, plain
+// words. Framework color vars are mutable globals, so the theme is a
+// reassignment applied at the top of every frame — idempotent, and it
+// reaches the sign-in screen, the browser and every overlay at once.
+
+func apply_theme() {
+    C_BG = 0xF4F1EAFF        // paper
+    C_SURFACE = 0xFFFDF8FF   // cards and inputs: near-white, warm
+    C_SURFACE2 = 0xEFE9DAFF  // hover and selected tint
+    C_TEXT = 0x2C2A26FF      // ink
+    C_MUTED = 0x8A8378FF     // warm gray
+    C_ACCENT = 0x2F5D3AFF    // house green
+    C_ACCENT_HI = 0x3A7149FF
+    C_ACCENT_LO = 0x264F32FF
+    C_BORDER = 0xD5CFC2FF
+    C_INPUT = 0xFFFDF8FF
+    C_SELECTION = 0x2F5D3A44
+}
+
+// --- type glyphs ------------------------------------------------------------
+// Rows carry their type as a small drawn chip — the mockups' emoji column,
+// in the box-drawing language the toolkit supports. Cell is 20x20, shapes
+// positioned in its local space with at().
+
+var G_FOLDER = 0xD9A10BFF
+var G_FILE = 0x8A93A6FF
+var G_IMAGE = 0x1F9E8EFF
+
+func glyph_folder() {
+    col()
+    size(20.0, 20.0)
+        // tab sits on the body, both plain warm boxes
+        col()
+        at(1.0, 4.0)
+        size(8.0, 4.0)
+        radius(1.5)
+        bg(G_FOLDER)
+        end()
+        col()
+        at(1.0, 7.0)
+        size(18.0, 10.0)
+        radius(2.0)
+        bg(G_FOLDER)
+        end()
+    end()
+}
+
+func glyph_file() {
+    col()
+    size(20.0, 20.0)
+        col()
+        at(4.0, 2.0)
+        size(12.0, 16.0)
+        radius(2.0)
+        bg(G_FILE)
+        end()
+        // two paper lines on the document
+        col()
+        at(6.5, 7.0)
+        size(7.0, 1.8)
+        radius(0.9)
+        bg(0xFFFDF8FF)
+        end()
+        col()
+        at(6.5, 11.0)
+        size(7.0, 1.8)
+        radius(0.9)
+        bg(0xFFFDF8FF)
+        end()
+    end()
+}
+
+func glyph_image() {
+    col()
+    size(20.0, 20.0)
+        col()
+        at(2.0, 3.0)
+        size(16.0, 14.0)
+        radius(2.0)
+        bg(G_IMAGE)
+        end()
+        // sun dot
+        col()
+        at(5.0, 6.0)
+        size(3.4, 3.4)
+        radius(1.7)
+        bg(0xFFFDF8FF)
+        end()
+        // mountain: a row of dots stepping down right — the dotted-stroke
+        // trick from the launcher, smallest version of it
+        col()
+        at(9.0, 12.0)
+        size(2.6, 2.6)
+        radius(1.3)
+        bg(0xFFFDF8FF)
+        end()
+        col()
+        at(11.5, 10.0)
+        size(2.6, 2.6)
+        radius(1.3)
+        bg(0xFFFDF8FF)
+        end()
+        col()
+        at(14.0, 12.0)
+        size(2.6, 2.6)
+        radius(1.3)
+        bg(0xFFFDF8FF)
+        end()
+    end()
+}
+
+func is_image_name(name) (r) {
+    r = 0
+    dot := 0 - 1
+    i := len(name) - 1
+    while i >= 0 {
+        if substr(name, i, i + 1) == "." { dot = i  i = 0 - 1 }
+        i = i - 1
+    }
+    if dot < 0 { return }
+    ext := to_lower(substr(name, dot + 1, len(name)))
+    if ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "gif" || ext == "bmp" { r = 1 }
+    return
+}
+
+// --- relative time ----------------------------------------------------------
+// Entries carry ISO-8601 updated_at ("2026-12-29T11:45:35.123Z"). People read
+// "2h ago" and "Tuesday", not timestamps — the mockups are explicit about it.
+
+func days_from_civil(y, m, d) (z) {
+    // Howard Hinnant's algorithm; positive years only, which is all a drive
+    // timestamp can ever carry
+    yy := y
+    if m <= 2 { yy = yy - 1 }
+    era := yy / 400
+    yoe := yy - era * 400
+    mp := m
+    if mp > 2 { mp = mp - 3 } else { mp = mp + 9 }
+    doy := (153 * mp + 2) / 5 + d - 1
+    doe := yoe * 365 + yoe / 4 - yoe / 100 + doy
+    z = era * 146097 + doe - 719468
+    return
+}
+
+func iso_epoch(iso) (e) {
+    e = 0 - 1
+    if len(iso) < 19 { return }
+    y := int(parse(substr(iso, 0, 4), 0))
+    mo := int(parse(substr(iso, 5, 7), 0))
+    d := int(parse(substr(iso, 8, 10), 0))
+    h := int(parse(substr(iso, 11, 13), 0))
+    mi := int(parse(substr(iso, 14, 16), 0))
+    s := int(parse(substr(iso, 17, 19), 0))
+    if y < 1970 { return }
+    e = days_from_civil(y, mo, d) * 86400 + h * 3600 + mi * 60 + s
+    return
+}
+
+func rel_time(iso) (s) {
+    s = ""
+    e := iso_epoch(iso)
+    if e < 0 { return }
+    diff := now() - e
+    if diff < 0 { diff = 0 }
+    if diff < 90 { s = "just now"  return }
+    if diff < 3600 { s = str(diff / 60) + " min ago"  return }
+    if diff < 86400 {
+        h := diff / 3600
+        if h == 1 { s = "1h ago" } else { s = str(h) + "h ago" }
+        return
+    }
+    if diff < 172800 { s = "yesterday"  return }
+    if diff < 604800 {
+        // weekday of the entry: epoch day 0 was a Thursday
+        wd := (e / 86400 + 4) % 7
+        names := []string{"Thursday", "Friday", "Saturday", "Sunday", "Monday", "Tuesday", "Wednesday"}
+        s = names[wd]
+        return
+    }
+    // older than a week: "Dec 3" — month and day pulled from the ISO text
+    months := []string{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"}
+    mo := int(parse(substr(iso, 5, 7), 0))
+    dy := int(parse(substr(iso, 8, 10), 0))
+    if mo >= 1 && mo <= 12 {
+        s = months[mo - 1] + " " + str(dy)
+    }
+    return
+}
