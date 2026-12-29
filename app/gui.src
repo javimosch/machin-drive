@@ -48,8 +48,15 @@ func apply_op(ev) {
         return
     }
     if ev.kind == "up" {
-        job_done("up", ev.path, ev.data, ev.err)
-        if ev.err == "" { refresh_current() }
+        lr := state_str("tree_localroot", "")
+        is_tree := 0
+        if lr != "" && index(ev.path, lr + "/") == 0 { is_tree = 1 }
+        if is_tree == 1 {
+            tree_note_up(ev)
+        } else {
+            job_done("up", ev.path, ev.data, ev.err)
+            if ev.err == "" { refresh_current() }
+        }
         return
     }
     if ev.kind == "down" {
@@ -63,6 +70,13 @@ func apply_op(ev) {
         return
     }
     if ev.kind == "mkdir" {
+        if state_str("tree_stage", "") == "mkdir" {
+            // tree batches create their folders one at a time; the rare
+            // interleaved user mkdir could be miscounted, which a failed
+            // file upload downstream surfaces honestly
+            tree_note_mkdir(ev)
+            return
+        }
         if ev.err != "" { set_str("err", ev.err) } else { refresh_current() }
         return
     }
@@ -348,6 +362,7 @@ func browser_screen() {
                             if parts[0] == "down" { text("downloading " + parts[2] + "…", 12.0) }
                             if parts[0] == "rm" { text("moving " + parts[2] + " to the bin…", 12.0) }
                             if parts[0] == "zip" { text("preparing a zip of " + parts[2] + "…", 12.0) }
+                            if parts[0] == "treeup" { text(parts[2], 12.0) }
                             fg(C_MUTED)
                         }
                         if parts[1] == "done" {
@@ -355,6 +370,7 @@ func browser_screen() {
                             if parts[0] == "down" { text("saved " + parts[2], 12.0) }
                             if parts[0] == "rm" { text("moved " + parts[2] + " to the bin", 12.0) }
                             if parts[0] == "zip" { text("zip saved where you chose", 12.0) }
+                            if parts[0] == "treeup" { text(parts[2], 12.0) }
                             fg(C_ACCENT)
                         }
                         if parts[1] == "fail" {
@@ -391,7 +407,7 @@ func browser_screen() {
                     pad(40.0)
                     gap(6.0)
                         text("This folder is empty", 14.0)
-                        text("Drop files here to upload them", 12.0)
+                        text("Drop files or folders here to upload them", 12.0)
                         fg(C_MUTED)
                     end()
                 }
@@ -585,9 +601,13 @@ func upload_paths(paths) {
     i := 0
     while i < len(paths) {
         p := paths[i]
-        if p != "" && is_dir(p) == false {
-            job_add("up", base_name(p))
-            gui_up(c, g_seq, p, parent)
+        if p != "" {
+            if is_dir(p) {
+                tree_begin(p, parent)
+            } else {
+                job_add("up", base_name(p))
+                gui_up(c, g_seq, p, parent)
+            }
         }
         i = i + 1
     }

@@ -66,6 +66,14 @@ multi-file downloads zip in a staging dir with a detached shell pipeline.
 test/guiflow.sh is the interaction regression harness: 7 checks over harness
 clicks — run it after ANY gui.src/guisel.src change.
 
+- Folder drops walk with list_dir/stat (pure io, no shell — safe anywhere).
+  The walk is BFS so mkdir targets come out parents-first, created one at a
+  time; only when the last folder answer lands do the files fly. Tree uploads
+  are told from plain ones by local-path prefix under the dropped root.
+  "already exists" mkdir errors are ignored on purpose — dropping into a
+  folder that already has some of the tree MERGES, which is what the hand
+  expects.
+
 New gotchas, all hard-won:
 
 - bold() corrupts sibling row text in redrawn lists — machin-desktop#16.

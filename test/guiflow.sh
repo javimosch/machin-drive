@@ -37,6 +37,13 @@ $MD mkdir /Docs >/dev/null
 echo alpha > "$W/a.txt"; echo beta > "$W/b.txt"; echo gamma > "$W/c.txt"
 $MD up "$W/a.txt" / >/dev/null; $MD up "$W/b.txt" / >/dev/null; $MD up "$W/c.txt" / >/dev/null
 
+# a nested local tree, dropped wholesale in test 6
+mkdir -p "$W/seedtree/Photos/2024/holiday" "$W/seedtree/Photos/2025"
+echo jpegbytes > "$W/seedtree/Photos/2024/cat.jpg"
+echo morebytes > "$W/seedtree/Photos/2024/holiday/beach.jpg"
+echo raw > "$W/seedtree/Photos/2025/new.raw"
+echo loose > "$W/seedtree/Photos/top.txt"
+
 # fake zenity: the directory picker answers with the test dir, instantly —
 # the chain under test (detached shell, marker files, polling) is the real one
 mkdir -p "$W/fakebin"
@@ -95,6 +102,15 @@ chk "files left the listing" "$(lsv /)" "['Docs']"
 # --- 5. new folder: open the inline form, type, create
 run nf 300 --wait 50 --click 205 604 --wait 20 --type Pictures --wait 10 --click 330 558 --wait 150
 chk "new folder created server-side" "$(lsv /)" "['Docs', 'Pictures']"
+
+# --- 7. folder drop: the whole tree replicates server-side, bytes included
+run tree 500 --wait 50 --drop "$W/seedtree/Photos" --wait 400
+chk "drop folder: root created" "$(lsv /)" "['Docs', 'Photos', 'Pictures']"
+chk "drop folder: subfolders replicate" "$(lsv /Photos)" "['2024', '2025', 'top.txt']"
+chk "drop folder: nested replicates" "$(lsv /Photos/2024)" "['cat.jpg', 'holiday']"
+chk "drop folder: deep file present" "$(lsv /Photos/2024/holiday)" "['beach.jpg']"
+chk "drop folder: bytes correct" "$($MD down /Photos/2024/cat.jpg --out "$W/catgot.bin" >/dev/null 2>&1; cat "$W/catgot.bin" 2>/dev/null)" "jpegbytes"
+
 
 echo "[$PASS passed, $FAIL failed]"
 [ "$FAIL" = 0 ]

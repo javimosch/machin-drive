@@ -261,6 +261,230 @@ func delete_selected() {
     animate()
 }
 
+// --- folder drops: recursive upload ----------------------------------------------
+// a dropped folder is walked locally (list_dir/stat are pure io, no shell),
+// its folders created one at a time in BFS order — parents always precede
+// children because that is how the walk enqueues them — and only when the
+// last folder answer is back do the files fly, all at once. Tree uploads are
+// told apart from plain ones by their local path living under the dropped
+// root, so the two kinds never get confused even when their events interleave.
+
+// walk root and return (folder-relpaths newline-joined, files as
+// newline-joined "localpath<TAB>relparent"). The walk is BFS on purpose:
+// folders come out parents-first, which is the order mkdir needs downstream.
+func tree_enum(root) (folders, files) {
+    folders = ""
+    files = ""
+    queue := []string{}
+    queue = append(queue, "")
+    qi := 0
+    while qi < len(queue) {
+        rel := queue[qi]
+        qi = qi + 1
+        abs := root
+        if rel != "" { abs = root + "/" + rel }
+        for _, ent := range list_dir(abs) {
+            childrel := ent
+            if rel != "" { childrel = rel + "/" + ent }
+            kind, _size, _mtime := stat(abs + "/" + ent)
+            if kind == 2 {
+                queue = append(queue, childrel)
+                if folders != "" { folders = folders + "\n" }
+                folders = folders + childrel
+            }
+            if kind == 1 {
+                if files != "" { files = files + "\n" }
+                files = files + abs + "/" + ent + "\t" + rel
+            }
+        }
+    }
+    return
+}
+
+func tree_begin(localroot, destparent) {
+    if state_str("tree_stage", "") != "" {
+        // one batch at a time; a second folder dropped mid-copy is not lost,
+        // it joins the line and starts when the current one finishes
+        pend := state_str("tree_pending", "")
+        if pend != "" { pend = pend + "\n" }
+        set_str("tree_pending", pend + localroot + "\t" + destparent)
+        return
+    }
+    tree_start(localroot, destparent)
+}
+
+func tree_start(localroot, destparent) {
+    folders, files := tree_enum(localroot)
+    name := base_name(localroot)
+    root := join_path(destparent, name)
+    set_str("tree_localroot", localroot)
+    set_str("tree_root", root)
+    set_str("tree_label", name)
+    set_str("tree_files", files)
+    set_int("tree_file_done", 0)
+    set_int("tree_file_fail", 0)
+    set_int("tree_mkdir_fail", 0)
+    total := 0
+    for _, line := range split(files, "\n") {
+        if line != "" { total = total + 1 }
+    }
+    set_int("tree_file_total", total)
+    // the mkdir queue: the root first, then every walked folder parents-first
+    mq := root
+    for _, rel := range split(folders, "\n") {
+        if rel != "" { mq = mq + "\n" + root + "/" + rel }
+    }
+    mcount := 0
+    for _, line := range split(mq, "\n") {
+        if line != "" { mcount = mcount + 1 }
+    }
+    set_str("tree_mkdirs", mq)
+    set_int("tree_mkdir_total", mcount)
+    set_int("tree_mkdir_i", 0)
+    set_str("tree_stage", "mkdir")
+    job_add("treeup", "copying " + name + " — creating folders…")
+    tree_fire_mkdir()
+    animate()
+}
+
+func tree_fire_mkdir() {
+    c := drive_load_config()
+    i := state_int("tree_mkdir_i", 0)
+    lines := split(state_str("tree_mkdirs", ""), "\n")
+    if i >= len(lines) {
+        tree_fire_files()
+        return
+    }
+    target := lines[i]
+    parent, name := split_path(target)
+    gui_mkdir(c, g_seq, parent, name)
+}
+
+// every mkdir answer lands here while a batch is creating folders
+func tree_note_mkdir(ev) {
+    if ev.err != "" {
+        if index(ev.err, "exist") < 0 {
+            set_int("tree_mkdir_fail", state_int("tree_mkdir_fail", 0) + 1)
+        }
+    }
+    set_int("tree_mkdir_i", state_int("tree_mkdir_i", 0) + 1)
+    done := state_int("tree_mkdir_i", 0)
+    total := state_int("tree_mkdir_total", 0)
+    if done < total {
+        treeup_line("copying " + state_str("tree_label", "") + " — folder " + str(done + 1) + " of " + str(total) + "…")
+        tree_fire_mkdir()
+    } else {
+        tree_fire_files()
+    }
+}
+
+func tree_fire_files() {
+    set_str("tree_stage", "files")
+    total := state_int("tree_file_total", 0)
+    if total == 0 {
+        tree_finish()
+        return
+    }
+    treeup_line("copying " + state_str("tree_label", "") + " — 0 of " + str(total) + " files…")
+    c := drive_load_config()
+    root := state_str("tree_root", "")
+    for _, line := range split(state_str("tree_files", ""), "\n") {
+        if line == "" { continue }
+        parts := split(line, "\t")
+        if len(parts) < 2 { continue }
+        dest := root
+        if parts[1] != "" { dest = root + "/" + parts[1] }
+        gui_up(c, g_seq, parts[0], dest)
+    }
+    animate()
+}
+
+// up events under the dropped root feed the batch counter
+func tree_note_up(ev) {
+    if state_str("tree_stage", "") != "files" { return }
+    lr := state_str("tree_localroot", "")
+    if lr == "" { return }
+    if index(ev.path, lr + "/") != 0 { return }
+    if ev.err == "" {
+        set_int("tree_file_done", state_int("tree_file_done", 0) + 1)
+    } else {
+        set_int("tree_file_fail", state_int("tree_file_fail", 0) + 1)
+    }
+    done := state_int("tree_file_done", 0)
+    fail := state_int("tree_file_fail", 0)
+    total := state_int("tree_file_total", 0)
+    if done + fail < total {
+        treeup_line("copying " + state_str("tree_label", "") + " — " + str(done + fail) + " of " + str(total) + " files…")
+    } else {
+        tree_finish()
+    }
+}
+
+func tree_finish() {
+    done := state_int("tree_file_done", 0)
+    fail := state_int("tree_file_fail", 0) + state_int("tree_mkdir_fail", 0)
+    name := state_str("tree_label", "")
+    if fail == 0 {
+        treeup_done("copied " + name + " — " + str(done) + " files, folders and all", "")
+    } else {
+        treeup_done("copied " + name + " — " + str(done) + " files, " + str(fail) + " failed", "partial")
+    }
+    // clear the batch state before maybe starting the next one
+    set_str("tree_stage", "")
+    set_str("tree_files", "")
+    set_str("tree_mkdirs", "")
+    set_str("tree_localroot", "")
+    refresh_current()
+    pend := state_str("tree_pending", "")
+    if pend != "" {
+        lines := split(pend, "\n")
+        first := lines[0]
+        rest := ""
+        i := 1
+        while i < len(lines) {
+            if rest != "" { rest = rest + "\n" }
+            rest = rest + lines[i]
+            i = i + 1
+        }
+        set_str("tree_pending", rest)
+        parts := split(first, "\t")
+        if len(parts) >= 2 { tree_start(parts[0], parts[1]) }
+    }
+    animate()
+}
+
+// the treeup job line is rewritten in place as the counters move — one line
+// per batch, never a flood of per-file lines
+func treeup_line(msg) {
+    out := ""
+    for _, line := range split(state_str("jobs", ""), "\n") {
+        parts := split(line, "|")
+        if len(parts) >= 3 && parts[0] == "treeup" && parts[1] == "run" {
+            line = "treeup|run|" + msg
+        }
+        if out != "" { out = out + "\n" }
+        if line != "" { out = out + line }
+    }
+    set_str("jobs", out)
+    animate()
+}
+
+func treeup_done(msg, flavor) {
+    out := ""
+    state := "done"
+    if flavor != "" { state = "fail" }
+    for _, line := range split(state_str("jobs", ""), "\n") {
+        parts := split(line, "|")
+        if len(parts) >= 3 && parts[0] == "treeup" && parts[1] == "run" {
+            line = "treeup|" + state + "|" + msg
+        }
+        if out != "" { out = out + "\n" }
+        if line != "" { out = out + line }
+    }
+    set_str("jobs", out)
+    animate()
+}
+
 // --- the picker, generalized ---------------------------------------------------------
 // purpose "up": multi-file chooser for upload. purpose "dir": directory
 // chooser for downloads. Same detached-shell shape either way.
