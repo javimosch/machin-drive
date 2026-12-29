@@ -308,10 +308,28 @@ func entry_sub(e) (s) {
     return
 }
 
+// cards view geometry: how many 116px cards fit the window's listing width
+func cards_perrow() (n) {
+    avail := mdk_win_w() - 32.0 - 24.0
+    n = int(avail / 124.0)
+    if n < 1 { n = 1 }
+    return
+}
+
+// card names get one line: truncate what does not fit, honestly
+func fit_name(name, max) (s) {
+    s = name
+    if len(s) > max {
+        s = substr(s, 0, max - 1) + "…"
+    }
+    return
+}
+
 func browser_screen() {
     if state_str("share_path", "") != "" { share_screen()  return }
     if state_str("prev_name", "") != "" { preview_screen()  return }
     c := drive_load_config()
+    browser_keys()
 
     col()
     fill()
@@ -370,6 +388,13 @@ func browser_screen() {
                 }
             }
             spacer()
+            // list/cards — one toggle, always showing where it goes, not
+            // where you are
+            if state_str("view", "list") == "list" {
+                if button_ghost("cards") { set_str("view", "cards")  animate() }
+            } else {
+                if button_ghost("list") { set_str("view", "list")  animate() }
+            }
             if state_int("picker_open", 0) == 1 {
                 text("choosing…", 12.0)
                 fg(C_MUTED)
@@ -482,6 +507,10 @@ func browser_screen() {
                     }
                     pass = pass + 1
                 }
+                set_str("order", join(order, "\n"))
+                if state_str("view", "list") == "cards" {
+                    cards_grid(r, order)
+                } else {
                 pass = 0
                 while pass < 2 {
                     i := 0
@@ -511,11 +540,11 @@ func browser_screen() {
                                 }
                                 if hovered(ic) { mdk_cursor(2) }
                                 if isdir == 1 {
-                                    glyph_folder()
+                                    glyph_folder(1.0)
                                 } else if is_image_name(e.name) == 1 {
-                                    glyph_image()
+                                    glyph_image(1.0)
                                 } else {
-                                    glyph_file()
+                                    glyph_file(1.0)
                                 }
                                 text(title, 13.5)
                                 spacer()
@@ -537,6 +566,7 @@ func browser_screen() {
                         i = i + 1
                     }
                     pass = pass + 1
+                }
                 }
             }
         end()

@@ -158,6 +158,55 @@ print("text" if bright > 30 else "empty", bright)
 PY
 chk "text preview renders content" "$(cat "$W/txtresult" 2>/dev/null | awk '{print $1}')" "text"
 
+# --- 8. keyboard: down selects, return navigates, ctrl+a ctrl+d zips.
+# fresh fixtures, because earlier tests binned the root files
+rm -f "$W/dl"/drive-files-*.zip
+# down (selects Docs, first row) — return (enters it) — ctrl+a — ctrl+d:
+# img.png + notes.txt land as a zip in the chosen dir. one chain, four keys
+run kbdl 500 --wait 60 --key down --wait 10 --key return --wait 120 --key ctrl+a --wait 10 --key ctrl+d --wait 200
+Z2=$(ls "$W/dl"/drive-files-*.zip 2>/dev/null | head -1)
+chk "keyboard: ctrl+d after ctrl+a downloads" "$([ -n "$Z2" ] && echo yes)" "yes"
+if [ -n "$Z2" ]; then
+  rm -rf "$W/zipx2"; mkdir -p "$W/zipx2"
+  unzip -o -q "$Z2" -d "$W/zipx2" >/dev/null 2>&1
+  chk "keyboard: zip proves enter navigated into Docs" "$(ls "$W/zipx2" | sort | tr '\n' ' ')" "img.png notes.txt "
+fi
+
+# --- 9. keyboard: shift+down ranges, del asks, return confirms to the bin
+run kbdel 500 --wait 60 --key down --wait 10 --key return --wait 120 --key down --wait 10 --key shift+down --wait 10 --key delete --wait 15 --key return --wait 150
+chk "keyboard: shift+down del return bins the range" "$(lsv /Docs)" "[]"
+
+# --- 10. escape backs out: select, escape — the delete key then does nothing
+run kbesc 300 --wait 60 --key down --wait 10 --key escape --wait 10 --key delete --wait 60
+chk "keyboard: escape clears so del is a no-op" "$(lsv / | tr -d '\n')" "['Docs', 'a.txt', 'b.txt', 'c.txt']"
+
+# --- 11. cards view: toggle in the toolbar, tiles replace rows
+run cards 300 --wait 60 --click 616 80 --wait 120
+python3 - "$W/cards.ppm" > "$W/cardsresult" <<'PY'
+import sys
+d = open(sys.argv[1], 'rb').read()
+end = d.index(b'255\n') + 4
+w, h = map(int, d.split(b'\n')[1].split())
+data = d[end:]
+def px(x, y):
+    o = (y * w + x) * 3
+    return data[o], data[o+1], data[o+2]
+# in cards view the second tile's slate glyph sits around x 190-220, y
+# 130-165 — in list view that zone is empty paper (row texts end sooner,
+# sizes sit far right). slate is blue-ish: b clearly over r, unlike paper,
+# ink or the muted grays
+hits = 0
+for y in range(125, 170, 2):
+    for x in range(185, 230, 2):
+        r, g, b = px(x, y)
+        if b - r > 15:
+            hits += 1
+print("cards" if hits > 4 else "nocards", hits)
+PY
+chk "cards view: tiles render across the grid" "$(cat "$W/cardsresult" 2>/dev/null | awk '{print $1}')" "cards"
+
+
+
 
 # --- 4. delete flow: select all three files, delete, confirm — bin, not gone
 run del 400 --wait 50 --click 450 158 --wait 10 --clickm 450 230 shift --wait 15 --click 320 551 --wait 15 --click 330 551 --wait 200

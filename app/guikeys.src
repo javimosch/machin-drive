@@ -1,0 +1,186 @@
+// guikeys.src — keyboard-first operation. The window should be drivable
+// without touching the mouse: arrows move, shift+arrows extend, enter
+// opens (and confirms), del deletes, ctrl+d downloads, ctrl+a selects all,
+// escape backs out. Everything here is inert while a text field holds
+// focus — typing a folder name must never trigger file operations.
+
+func keys_idle() (r) {
+    r = 0
+    if mdk_get_str("_focus", "") == "" { r = 1 }
+    return
+}
+
+// the display order as rendered — written to state by the listing pass each
+// frame, read here. Rows are what the eye sees, never raw server order.
+func kb_order() (out) {
+    out = []string{}
+    raw := state_str("order", "")
+    if raw == "" { return }
+    for _, p := range split(raw, "\n") {
+        if p != "" { out = append(out, p) }
+    }
+    return
+}
+
+func kb_index(order, path) (ix) {
+    ix = -1
+    i := 0
+    while i < len(order) {
+        if order[i] == path { ix = i  return }
+        i = i + 1
+    }
+    return
+}
+
+func kb_step(order, path, dir, jump) (p) {
+    // neighbor of path in dir (+1 down, -1 up), clamped at the ends; empty
+    // path starts from the nearest end. jump is how far one press travels —
+    // one row in the list, a full grid row in cards view
+    p = ""
+    if len(order) == 0 { return }
+    if path == "" {
+        if dir > 0 { p = order[0] } else { p = order[len(order) - 1] }
+        return
+    }
+    ix := kb_index(order, path)
+    if ix < 0 {
+        if dir > 0 { p = order[0] } else { p = order[len(order) - 1] }
+        return
+    }
+    nx := ix + dir * jump
+    if nx < 0 { nx = 0 }
+    if nx >= len(order) { nx = len(order) - 1 }
+    p = order[nx]
+    return
+}
+
+// left/right are the horizontal arrows: single steps in either view, so the
+// grid is fully walkable — down/right/left/up tile the whole board
+func kb_arrows(order, jump) (dir, stp) {
+    dir = 0
+    stp = 1
+    if key(K_DOWN) { dir = 1  stp = jump }
+    if key(K_UP) { dir = -1  stp = jump }
+    if key(K_RIGHT) { dir = 1 }
+    if key(K_LEFT) { dir = -1 }
+    return
+}
+
+func kb_open(path) {
+    // enter semantics: folders navigate, previewable files preview, the rest
+    // download — same as double-click, reachable without the mouse
+    r := parse(state_str("entries", ""), EntriesResp{})
+    i := 0
+    while i < len(r.entries) {
+        e := r.entries[i]
+        if e.path == path {
+            if e.kind == "folder" {
+                navigate(join_path(state_str("path", "/"), e.name))
+            } else {
+                if preview_kind(e.name) != "" && e.size < PREVIEW_MAX_BYTES {
+                    preview_begin(e.path, e.name)
+                } else {
+                    one := []string{}
+                    one = append(one, e.path)
+                    start_downloads(one)
+                }
+            }
+            return
+        }
+        i = i + 1
+    }
+}
+
+func browser_keys() {
+    if keys_idle() == 0 { return }
+    order := kb_order()
+    if len(order) == 0 { return }
+
+    // escape: close the confirm, then clear the selection — one layer at a time
+    if key(K_ESCAPE) {
+        if state_int("delconfirm", 0) == 1 {
+            set_int("delconfirm", 0)
+        } else {
+            sel_clear()
+        }
+        return
+    }
+
+    // delete opens the same confirm bar the mouse flow uses — never a
+    // one-key wipeout
+    if key(K_DELETE) {
+        if len(sel_list()) > 0 {
+            if state_int("delconfirm", 0) == 1 {
+                // a second del is not a confirm — confirm is enter's job
+            } else {
+                set_int("delconfirm", 1)
+            }
+        }
+        return
+    }
+
+    // enter: confirm when the bar is asking, otherwise open the selection
+    if key(K_RETURN) {
+        if state_int("delconfirm", 0) == 1 {
+            set_int("delconfirm", 0)
+            delete_selected()
+            return
+        }
+        sel := sel_list()
+        if len(sel) == 1 {
+            kb_open(sel[0])
+        }
+        return
+    }
+
+    if ctrl() && key(K_A) {
+        sel_write(order)
+        set_str("sel_anchor", order[0])
+        set_str("sel_edge", order[len(order) - 1])
+        animate()
+        return
+    }
+
+    if ctrl() && key(7) {   // K_D — download whatever files are selected
+        r := parse(state_str("entries", ""), EntriesResp{})
+        fps := sel_file_paths(r.entries)
+        if len(fps) > 0 { start_downloads(fps) }
+        return
+    }
+
+    // arrows: plain moves the single selection; shift extends a range from
+    // the anchor, exactly like shift+click but one step at a time. in cards
+    // view verticals jump a whole grid row, horizontals step one tile
+    jump := 1
+    if state_str("view", "list") == "cards" { jump = cards_perrow() }
+    dir := 0
+    stp := 1
+    dir, stp = kb_arrows(order, jump)
+    if dir != 0 {
+        edge := state_str("sel_edge", "")
+        if edge == "" {
+            sel := sel_list()
+            if len(sel) > 0 { edge = sel[len(sel) - 1] }
+        }
+        nxt := kb_step(order, edge, dir, stp)
+        if shift() {
+            if state_str("sel_anchor", "") == "" { set_str("sel_anchor", edge) }
+            if edge == "" {
+                // no selection yet: shift+arrow starts one at the end the
+                // user is moving away from
+                sel_only(nxt)
+                set_str("sel_anchor", nxt)
+                set_str("sel_edge", nxt)
+            } else {
+                set_str("sel_edge", nxt)
+                sel_range_to(nxt, order)
+            }
+        } else {
+            sel_only(nxt)
+            set_str("sel_anchor", nxt)
+            set_str("sel_edge", nxt)
+        }
+        animate()
+        return
+    }
+}
