@@ -1,0 +1,161 @@
+// guiprev.src — in-window preview for the types a computer can show cheaply:
+// images (png/jpg/gif/bmp, decoded by the host's stb_image into a texture
+// slot) and text (anything code-ish or document-ish under a size cap, shown
+// as lines). Everything else keeps the download flow — pretending otherwise
+// is how preview features become broken-windows.
+
+extern "c" {
+    fn mdk_image_load(int, string) int
+    fn mdk_image_w(int) int
+    fn mdk_image_h(int) int
+}
+
+var PREVIEW_MAX_BYTES = 20000000   // the hook cap is 25MB encoded; past this, download instead
+var PREVIEW_TEXT_CAP = 300000      // characters of text previewed; longer files truncate with a note
+
+func preview_kind(name) (k) {
+    k = ""
+    dot := 0 - 1
+    i := len(name) - 1
+    while i >= 0 {
+        if substr(name, i, i + 1) == "." { dot = i  i = 0 - 1 }
+        i = i - 1
+    }
+    if dot < 0 { return }
+    ext := to_lower(substr(name, dot + 1, len(name)))
+    if ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "gif" || ext == "bmp" { k = "image"  return }
+    if ext == "txt" || ext == "md" || ext == "markdown" || ext == "json" || ext == "csv" || ext == "tsv" || ext == "log" || ext == "src" || ext == "mfl" || ext == "js" || ext == "ts" || ext == "py" || ext == "sh" || ext == "rb" || ext == "go" || ext == "rs" || ext == "c" || ext == "h" || ext == "cpp" || ext == "java" || ext == "xml" || ext == "yaml" || ext == "yml" || ext == "toml" || ext == "ini" || ext == "cfg" || ext == "conf" || ext == "html" || ext == "htm" || ext == "css" || ext == "sql" {
+        k = "text"
+    }
+    return
+}
+
+func preview_begin(path, name) {
+    tok := str(mdk_frame_no()) + "-" + env("USER")
+    out := "/tmp/machin-drive-prev-" + tok
+    set_str("prev_out", out)
+    set_str("prev_path", path)
+    set_str("prev_name", name)
+    set_str("prev_kind", preview_kind(name))
+    set_str("prev_err", "")
+    set_str("prev_text", "")
+    set_int("prev_img", 0)
+    set_int("prev_busy", 1)
+    c := drive_load_config()
+    gui_down(c, g_seq, path, out)
+    animate()
+}
+
+// preview downloads are told apart from save-as ones by their /tmp prefix
+func preview_note(ev) {
+    if index(ev.data, "/tmp/machin-drive-prev-") != 0 { return }
+    set_int("prev_busy", 0)
+    if ev.err != "" {
+        set_str("prev_err", ev.err)
+    } else {
+        if state_str("prev_kind", "") == "image" {
+            r := mdk_image_load(0, ev.data)
+            if r == 1 {
+                set_int("prev_img", 1)
+            } else {
+                set_str("prev_err", "this image could not be decoded — download it instead")
+            }
+        } else {
+            content := read_file(ev.data)
+            if len(content) > PREVIEW_TEXT_CAP {
+                content = substr(content, 0, PREVIEW_TEXT_CAP)
+                set_str("prev_trunc", "1")
+            } else {
+                set_str("prev_trunc", "")
+            }
+            set_str("prev_text", content)
+        }
+    }
+    x := system("rm -f '" + ev.data + "'")
+    _ = x
+    animate()
+}
+
+func preview_close() {
+    set_str("prev_name", "")
+    set_str("prev_text", "")
+    set_int("prev_img", 0)
+    set_str("prev_err", "")
+    set_int("prev_busy", 0)
+}
+
+func preview_screen() {
+    c := drive_load_config()
+    name := state_str("prev_name", "")
+
+    col()
+    fill()
+    pad(16.0)
+    gap(10.0)
+        row()
+        fillw()
+        gap(10.0)
+            if button_ghost("back") { preview_close() }
+            text(name, 16.0)
+            bold()
+            spacer()
+            if button_ghost("download") {
+                one := []string{}
+                one = append(one, state_str("prev_path", ""))
+                start_downloads(one)
+            }
+        end()
+
+        if key(K_ESCAPE) { preview_close() }
+
+        errm := state_str("prev_err", "")
+        if errm != "" {
+            col()
+            fill()
+            center()
+                text(errm, 13.0)
+                fg(RED)
+            end()
+        } else if state_int("prev_busy", 0) == 1 {
+            col()
+            fill()
+            center()
+                text("loading preview…", 14.0)
+                fg(C_MUTED)
+            end()
+            animate()
+        } else if state_int("prev_img", 0) == 1 {
+            // centered and scaled to fit, never upscaled past 2x — linear
+            // filtering keeps small images soft rather than crunchy
+            iw := mdk_image_w(0)
+            ih := mdk_image_h(0)
+            aw := mdk_win_w() - 32.0
+            ah := mdk_win_h() - 120.0
+            sc := aw / float(iw)
+            if ah / float(ih) < sc { sc = ah / float(ih) }
+            if sc > 2.0 { sc = 2.0 }
+            dw := float(iw) * sc
+            dh := float(ih) * sc
+            dx := (mdk_win_w() - dw) / 2.0
+            dy := (mdk_win_h() - dh) / 2.0 + 20.0
+            col()
+            fill()
+            end()
+            mdk_image(0, dx, dy, dw, dh, 0xFFFFFFFF)
+        } else {
+            txt := state_str("prev_text", "")
+            sv := scroll_view("previewtext")
+            fill()
+            pad(8.0)
+            gap(1.0)
+                for _, line := range split(txt, "\n") {
+                    text(line, 12.0)
+                }
+                if state_str("prev_trunc", "") == "1" {
+                    text("— the file is longer than this preview; download it to see all of it —", 11.0)
+                    fg(C_MUTED)
+                }
+            end()
+        }
+    end()
+}

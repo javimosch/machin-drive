@@ -110,9 +110,13 @@ func entry_click(e, isdir, order) {
         if isdir == 1 {
             navigate(join_path(state_str("path", "/"), e.name))
         } else {
-            one := []string{}
-            one = append(one, e.path)
-            start_downloads(one)
+            if preview_kind(e.name) != "" && e.size < PREVIEW_MAX_BYTES {
+                preview_begin(e.path, e.name)
+            } else {
+                one := []string{}
+                one = append(one, e.path)
+                start_downloads(one)
+            }
         }
         return
     }

@@ -60,6 +60,7 @@ func apply_op(ev) {
         return
     }
     if ev.kind == "down" {
+        preview_note(ev)
         zip_note_down(ev)
         job_done("down", ev.path, ev.data, ev.err)
         return
@@ -309,6 +310,7 @@ func entry_sub(e) (s) {
 
 func browser_screen() {
     if state_str("share_path", "") != "" { share_screen()  return }
+    if state_str("prev_name", "") != "" { preview_screen()  return }
     c := drive_load_config()
 
     col()

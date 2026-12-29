@@ -37,6 +37,30 @@ $MD mkdir /Docs >/dev/null
 echo alpha > "$W/a.txt"; echo beta > "$W/b.txt"; echo gamma > "$W/c.txt"
 $MD up "$W/a.txt" / >/dev/null; $MD up "$W/b.txt" / >/dev/null; $MD up "$W/c.txt" / >/dev/null
 
+# preview fixtures inside /Docs: a generated png (red left half, green right)
+# and a plain text file — uploaded img first so notes sorts newer
+python3 - "$W" <<'PY'
+import zlib, struct, sys
+def png(w, h, px):
+    def chunk(t, d):
+        c = t + d
+        return struct.pack('>I', len(d)) + c + struct.pack('>I', zlib.crc32(c))
+    raw = b''.join(b'\x00' + bytes(px[y*w*4:(y+1)*w*4]) for y in range(h))
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 6, 0, 0, 0))
+            + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b''))
+w, h = 64, 48
+px = []
+for y in range(h):
+    for x in range(w):
+        px += [230, 30, 30, 255] if x < w // 2 else [30, 200, 30, 255]
+open(sys.argv[1] + '/img.png', 'wb').write(png(w, h, px))
+PY
+echo "line one of notes" > "$W/notes.txt"
+echo "line two of notes" >> "$W/notes.txt"
+$MD up "$W/img.png" /Docs/ >/dev/null
+sleep 0.2
+$MD up "$W/notes.txt" /Docs/ >/dev/null
+
 # a nested local tree, dropped wholesale in test 6
 mkdir -p "$W/seedtree/Photos/2024/holiday" "$W/seedtree/Photos/2025"
 echo jpegbytes > "$W/seedtree/Photos/2024/cat.jpg"
@@ -94,6 +118,46 @@ PY
 # are unchanged but the shot shows the path. OCR is overkill — instead verify
 # navigation did not error and the window still draws (shot exists + non-empty)
 chk "nav shot written" "$([ -s "$W/nav.ppm" ] && echo yes)" "yes"
+
+# --- 3b. previews: double-click opens the overlay; pixels prove the decode
+# inside /Docs: notes.txt row0 ~y92, img.png row1 ~y145 (notes is newer)
+run previmg 400 --wait 50 --click 450 92 --click 450 92 --wait 60 --click 450 145 --click 450 145 --wait 200
+python3 - "$W/previmg.ppm" <<'PY' > "$W/pxresult"
+import sys
+d = open(sys.argv[1], 'rb').read()
+end = d.index(b'255\n') + 4
+w, h = map(int, d.split(b'\n')[1].split())
+data = d[end:]
+def px(x, y):
+    o = (y * w + x) * 3
+    return data[o], data[o+1], data[o+2]
+cx, cy = w // 2, h // 2
+left = px(cx - 30, cy + 20)
+right = px(cx + 30, cy + 20)
+print("red" if left[0] > 150 and left[1] < 90 else "nored",
+      "green" if right[1] > 120 and right[0] < 90 else "nogreen")
+PY
+chk "image preview decodes (red half visible)" "$(cat "$W/pxresult" 2>/dev/null | awk '{print $1}')" "red"
+chk "image preview decodes (green half visible)" "$(cat "$W/pxresult" 2>/dev/null | awk '{print $2}')" "green"
+
+run prevtxt 400 --wait 50 --click 450 92 --click 450 92 --wait 60 --click 450 92 --click 450 92 --wait 200
+python3 - "$W/prevtxt.ppm" <<'PY' > "$W/txtresult"
+import sys
+d = open(sys.argv[1], 'rb').read()
+end = d.index(b'255\n') + 4
+w, h = map(int, d.split(b'\n')[1].split())
+data = d[end:]
+# count bright pixels in the content band — text renders light-on-dark
+bright = 0
+for y in range(60, 200, 2):
+    for x in range(20, 500, 2):
+        o = (y * w + x) * 3
+        if data[o] > 100 and data[o+1] > 100:
+            bright += 1
+print("text" if bright > 30 else "empty", bright)
+PY
+chk "text preview renders content" "$(cat "$W/txtresult" 2>/dev/null | awk '{print $1}')" "text"
+
 
 # --- 4. delete flow: select all three files, delete, confirm — bin, not gone
 run del 400 --wait 50 --click 450 145 --wait 10 --clickm 450 259 shift --wait 15 --click 320 551 --wait 15 --click 330 551 --wait 200
