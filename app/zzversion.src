@@ -1,3 +1,0 @@
-func drive_version() (s) {
-    s = "v0.3.0-dirty"
-}

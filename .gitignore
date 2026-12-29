@@ -2,3 +2,4 @@ build/
 app/zzfw_*.src
 app/zzscripts.src
 blobs/
+app/zzversion.src
