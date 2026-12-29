@@ -55,6 +55,34 @@ event to wake the sleeping event loop. Verified with the shot harness:
 `--wait` counts FRAMES not milliseconds — a too-long wait eats the frame
 budget and later actions never fire.
 
+## v0.2.x — selection, downloads-to-a-chosen-folder, zip, delete (2026-12-29)
+
+guisel.src holds selection + download/zip/delete machinery; guishare.src the
+share sheet (gui.src was over the file-size budget — keep new screens out of
+it). Rows: click selects (ctrl toggles, shift ranges from the anchor), a
+double-click opens folders or downloads files. Downloads ALWAYS ask where
+(zenity --directory through the same detached-picker shape as uploads);
+multi-file downloads zip in a staging dir with a detached shell pipeline.
+test/guiflow.sh is the interaction regression harness: 7 checks over harness
+clicks — run it after ANY gui.src/guisel.src change.
+
+New gotchas, all hard-won:
+
+- bold() corrupts sibling row text in redrawn lists — machin-desktop#16.
+  Selection highlight is bg+border only, do not re-add bold() to rows.
+- Harness clicks can carry modifiers since machin-desktop's --clickm X Y MODS
+  ("shift", "ctrl+shift"). The mod state must persist until the NEXT click:
+  the framework latches mods at event PUMP time, after injection, so resetting
+  inside the action strips them before the click registers.
+- xdotool is NOT installed on p22 — harness actions are the only input
+  injection. pkill -f "Xvfb :77" kills the shell that types it (the pattern
+  matches the shell's own cmdline) — write it as "Xvfb :7[7]".
+- Shell pipelines in detached commands are parsed or not at all: a stray
+  quote means NOTHING runs, no marker, no error — the frame polls forever.
+  Test the exact shell string standalone before shipping it.
+- Two parse() calls of the same JSON in one frame are suspect-by-default;
+  parse once and pass the struct down.
+
 ## Gotchas found the hard way
 
 - The upload hook answers **201**, not 200.

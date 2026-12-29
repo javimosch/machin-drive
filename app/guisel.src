@@ -1,0 +1,316 @@
+// guisel.src — selection, downloads-to-a-chosen-folder, zip batches and
+// deletion. The picker is the same detached-zenity shape as the upload one:
+// the dialog runs in a background shell, the frame polls for its marker, and
+// exec/system never happens inside a goroutine (machin#954).
+
+// --- selection ---------------------------------------------------------------
+// state: "sel" is newline-joined full drive paths; "sel_anchor" the path of
+// the last plain click, which shift+click ranges from.
+
+func sel_list() (out) {
+    out = []string{}
+    raw := state_str("sel", "")
+    if raw == "" { return }
+    for _, line := range split(raw, "\n") {
+        if line != "" { out = append(out, line) }
+    }
+    return
+}
+
+func sel_has(path) (r) {
+    r = 0
+    for _, p := range sel_list() {
+        if p == path { r = 1 }
+    }
+    return
+}
+
+func sel_write(paths) {
+    out := ""
+    for _, p := range paths {
+        if out != "" { out = out + "\n" }
+        out = out + p
+    }
+    set_str("sel", out)
+}
+
+func sel_clear() { set_str("sel", "")  set_str("sel_anchor", "")  set_int("delconfirm", 0) }
+
+func sel_only(path) {
+    set_str("sel", path)
+    set_str("sel_anchor", path)
+    set_int("delconfirm", 0)
+}
+
+func sel_toggle(path) {
+    cur := sel_list()
+    out := []string{}
+    found := 0
+    for _, p := range cur {
+        if p == path { found = 1 } else { out = append(out, p) }
+    }
+    if found == 0 { out = append(out, path) }
+    sel_write(out)
+    set_str("sel_anchor", path)
+    set_int("delconfirm", 0)
+}
+
+// shift+click: everything between the anchor and the target in display order
+func sel_range_to(path, order) {
+    anchor := state_str("sel_anchor", "")
+    ai := -1
+    ti := -1
+    i := 0
+    while i < len(order) {
+        if order[i] == anchor { ai = i }
+        if order[i] == path { ti = i }
+        i = i + 1
+    }
+    if ai < 0 || ti < 0 { sel_only(path)  return }
+    lo := ai
+    hi := ti
+    if lo > hi { lo = ti  hi = ai }
+    out := []string{}
+    j := lo
+    while j <= hi {
+        out = append(out, order[j])
+        j = j + 1
+    }
+    sel_write(out)
+    set_int("delconfirm", 0)
+}
+
+// how many of the selected paths are files (folders are download-proof so far)
+func sel_file_paths(entries) (out) {
+    out = []string{}
+    sel := sel_list()
+    for _, sp := range sel {
+        for _, e := range entries {
+            if e.path == sp && e.kind != "folder" { out = append(out, sp) }
+        }
+    }
+    return
+}
+
+// --- clicks: single selects, double acts ---------------------------------------
+
+func is_dblclick(path) (r) {
+    r = 0
+    now := mdk_time()
+    if state_str("lc_path", "") == path {
+        if now - state_f("lc_t", 0.0) < 0.45 { r = 1 }
+    }
+    set_str("lc_path", path)
+    set_f("lc_t", now)
+    return
+}
+
+func entry_click(e, isdir, order) {
+    if is_dblclick(e.path) == 1 {
+        if isdir == 1 {
+            navigate(join_path(state_str("path", "/"), e.name))
+        } else {
+            one := []string{}
+            one = append(one, e.path)
+            start_downloads(one)
+        }
+        return
+    }
+    mods := mdk_mods()
+    if (mods & 2) != 0 {
+        sel_range_to(e.path, order)
+    } else if (mods & 1) != 0 {
+        sel_toggle(e.path)
+    } else {
+        sel_only(e.path)
+    }
+}
+
+// --- downloads into a chosen folder --------------------------------------------
+// dl_mode/dl_paths remember what the directory picker is for; the answer
+// arrives whenever the dialog closes.
+
+func start_downloads(paths) {
+    if len(paths) == 0 { return }
+    joined := ""
+    for _, p := range paths {
+        if joined != "" { joined = joined + "\n" }
+        joined = joined + p
+    }
+    set_str("dl_paths", joined)
+    picker_launch("dir")
+}
+
+func finish_download_picker(dir) {
+    c := drive_load_config()
+    if c.token == "" { return }
+    paths := []string{}
+    for _, line := range split(state_str("dl_paths", ""), "\n") {
+        if line != "" { paths = append(paths, line) }
+    }
+    if len(paths) == 0 { return }
+    if len(paths) == 1 {
+        job_add("down", base_name(paths[0]))
+        gui_down(c, g_seq, paths[0], dir + "/" + base_name(paths[0]))
+        return
+    }
+    zip_begin(paths, dir)
+}
+
+// --- zip batches ------------------------------------------------------------------
+// every file downloads into a staging dir; when the last one lands, a detached
+// shell zips the lot into the chosen folder and cleans up. exec on the UI
+// thread only, and only the already-proven background-shell shape.
+
+func zip_begin(paths, destdir) {
+    tok := str(mdk_frame_no()) + "-" + env("USER")
+    stage := "/tmp/machin-drive-zip-" + tok
+    x := system("rm -rf '" + stage + "' && mkdir -p '" + stage + "'")
+    _ = x
+    set_str("zip_stage", stage)
+    set_str("zip_dest", destdir)
+    set_str("zip_tok", tok)
+    set_int("zip_pending", len(paths))
+    set_int("zip_fail", 0)
+    set_int("zip_pack", 0)
+    job_add("zip", str(len(paths)) + " files")
+    c := drive_load_config()
+    for _, p := range paths {
+        gui_down(c, g_seq, p, stage + "/" + base_name(p))
+    }
+    animate()
+}
+
+// every download completion passes through here; only staging-dir ones count
+func zip_note_down(ev) {
+    stage := state_str("zip_stage", "")
+    if stage == "" { return }
+    pend := state_int("zip_pending", 0)
+    if pend == 0 { return }
+    if index(ev.data, stage) != 0 { return }
+    pend = pend - 1
+    set_int("zip_pending", pend)
+    if ev.err != "" { set_int("zip_fail", state_int("zip_fail", 0) + 1) }
+    if pend == 0 { zip_launch_pack() }
+}
+
+func zip_launch_pack() {
+    stage := state_str("zip_stage", "")
+    dest := state_str("zip_dest", "")
+    tok := state_str("zip_tok", "")
+    if state_int("zip_fail", 0) > 0 {
+        job_done("zip", job_zip_label(), "", "some files did not download — no zip was made")
+        x := system("rm -rf '" + stage + "'")
+        _ = x
+        set_str("zip_stage", "")
+        set_int("zip_pack", 0)
+        return
+    }
+    set_int("zip_pack", 1)
+    done := "/tmp/machin-drive-zipdone-" + tok
+    y := system("rm -f '" + done + "'")
+    _ = y
+    // zip inside the staging dir, move out with a timestamped name, then clean
+    // up; the marker carries ok/fail so the frame can report honestly
+    cmd := "(cd '" + stage + "' && zip -q files.zip ./* && mv files.zip '" + dest + "/drive-files-'$(date +%Y%m%d-%H%M%S).zip" +
+        " && echo ok > '" + done + "' || echo fail > '" + done + "'; rm -rf '" + stage + "') >/dev/null 2>&1 &"
+    z := system(cmd)
+    _ = z
+    animate()
+}
+
+func job_zip_label() (s) {
+    s = ""
+    for _, line := range split(state_str("jobs", ""), "\n") {
+        parts := split(line, "|")
+        if len(parts) >= 3 && parts[0] == "zip" && parts[1] == "run" { s = parts[2] }
+    }
+    return
+}
+
+func zip_poll() {
+    if state_int("zip_pack", 0) == 0 { return }
+    done := "/tmp/machin-drive-zipdone-" + state_str("zip_tok", "")
+    if file_size(done) < 0 { return }
+    res := trim(read_file(done))
+    x := system("rm -f '" + done + "'")
+    _ = x
+    set_int("zip_pack", 0)
+    set_str("zip_stage", "")
+    if res == "ok" {
+        job_done("zip", job_zip_label(), "", "")
+    } else {
+        job_done("zip", job_zip_label(), "", "the zip could not be written")
+    }
+    animate()
+}
+
+// --- deletion -----------------------------------------------------------------------
+// rm in the drive domain moves to the bin, so the confirm strip is a courtesy,
+// not a guard against catastrophe — but the words should still say what happens.
+
+func delete_selected() {
+    c := drive_load_config()
+    if c.token == "" { return }
+    sel := sel_list()
+    for _, p := range sel {
+        job_add("rm", base_name(p))
+        gui_rm(c, g_seq, p)
+    }
+    sel_clear()
+    animate()
+}
+
+// --- the picker, generalized ---------------------------------------------------------
+// purpose "up": multi-file chooser for upload. purpose "dir": directory
+// chooser for downloads. Same detached-shell shape either way.
+
+func picker_out(tok) { return "/tmp/machin-drive-pick-" + tok + ".out" }
+func picker_done(tok) { return "/tmp/machin-drive-pick-" + tok + ".done" }
+
+func picker_launch(purpose) {
+    if state_int("picker_open", 0) == 1 { return }
+    if system("which zenity >/dev/null 2>&1") != 0 {
+        set_str("err", "the file chooser is not available on this computer — drop files onto the window instead")
+        return
+    }
+    tok := str(mdk_frame_no()) + "-" + env("USER")
+    set_str("picker_tok", tok)
+    set_str("picker_purpose", purpose)
+    set_int("picker_open", 1)
+    x := system("rm -f '" + picker_out(tok) + "' '" + picker_done(tok) + "'")
+    _ = x
+    // zenity's newline separator is a real newline embedded in the command —
+    // filenames with newlines in them are the cost, and they are vanishingly rare
+    zargs := "--file-selection --multiple --separator='\n' --title='Choose files to upload'"
+    if purpose == "dir" {
+        zargs = "--file-selection --directory --title='Choose where to save'"
+    }
+    cmd := "(zenity " + zargs +
+        " > '" + picker_out(tok) + "' 2>/dev/null; echo done > '" + picker_done(tok) + "') >/dev/null 2>&1 &"
+    y := system(cmd)
+    _ = y
+    animate()
+}
+
+func picker_poll() {
+    if state_int("picker_open", 0) == 0 { return }
+    tok := state_str("picker_tok", "")
+    if file_size(picker_done(tok)) < 0 { return }   // still choosing
+    out := read_file(picker_out(tok))
+    z := system("rm -f '" + picker_out(tok) + "' '" + picker_done(tok) + "'")
+    _ = z
+    set_int("picker_open", 0)
+    purpose := state_str("picker_purpose", "up")
+    if trim(out) == "" { return }   // cancelled — nothing to do
+    paths := []string{}
+    for _, line := range split(out, "\n") {
+        if line != "" { paths = append(paths, line) }
+    }
+    if len(paths) == 0 { return }
+    if purpose == "dir" {
+        finish_download_picker(paths[0])
+    } else {
+        upload_paths(paths)
+    }
+}

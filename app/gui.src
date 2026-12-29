@@ -53,10 +53,16 @@ func apply_op(ev) {
         return
     }
     if ev.kind == "down" {
+        zip_note_down(ev)
         job_done("down", ev.path, ev.data, ev.err)
         return
     }
-    if ev.kind == "mkdir" || ev.kind == "rm" {
+    if ev.kind == "rm" {
+        job_done("rm", ev.path, "", ev.err)
+        if ev.err != "" { set_str("err", ev.err) } else { refresh_current() }
+        return
+    }
+    if ev.kind == "mkdir" {
         if ev.err != "" { set_str("err", ev.err) } else { refresh_current() }
         return
     }
@@ -187,6 +193,7 @@ func refresh_current() {
 func navigate(path) {
     set_str("path", path)
     set_str("err", "")
+    sel_clear()
     g_ls_flight = 0     // allow the fire even if one is in the air for the old path
     refresh_current()
     animate()
@@ -286,140 +293,6 @@ func entry_sub(e) (s) {
     return
 }
 
-// open_share switches the browser into the share sheet for one file.
-func open_share(path, name) {
-    set_str("share_path", path)
-    set_str("share_name", name)
-    set_str("share_err", "")
-    set_str("share_newlink", "")
-    set_str("share_links", "")
-    set_int("share_busy", 1)
-    set_int("share_want_links", 1)
-}
-
-func share_screen() {
-    c := drive_load_config()
-    path := state_str("share_path", "")
-    name := state_str("share_name", path)
-
-    col()
-    fill()
-    pad(16.0)
-    gap(12.0)
-        row()
-        fillw()
-        gap(10.0)
-            text("Share", 20.0)
-            bold()
-            text(name, 14.0)
-            fg(C_MUTED)
-            spacer()
-            if button_ghost("back") {
-                set_str("share_path", "")
-            }
-        end()
-
-        para("Anyone with this link can download the file — no account needed. The link stops working when you delete it here.", 13.0)
-        fg(C_MUTED)
-        // honesty about reachability: a loopback server cannot hand files to
-        // anyone off this machine, and saying so is kinder than a dead link
-        if index(c.server, "127.0.0.1") >= 0 || index(c.server, "localhost") >= 0 {
-            para("This drive lives on this computer — a link only works for people who can reach this computer.", 12.0)
-            fg(0xE0A050FF)
-        }
-
-        errm := state_str("share_err", "")
-        if errm != "" {
-            text(errm, 12.0)
-            fg(RED)
-        }
-
-        // a freshly created link: the one moment the token exists anywhere
-        nl := state_str("share_newlink", "")
-        if nl != "" {
-            tok := json_field(nl, ".token")
-            card()
-            fillw()
-            pad(10.0)
-            gap(6.0)
-                text("Your new link — copy it now, it is shown only once:", 12.0)
-                fg(C_MUTED)
-                row()
-                gap(8.0)
-                    text(c.server + "/s/" + tok, 13.0)
-                    if button("Copy link") {
-                        mdk_set_clipboard(c.server + "/s/" + tok)
-                        set_str("share_copied", "1")
-                    }
-                end()
-                if state_str("share_copied", "") == "1" {
-                    text("copied — paste it anywhere", 11.0)
-                    fg(C_ACCENT)
-                }
-                if json_field(nl, ".password_protected") == "true" {
-                    text("password protected — the recipient needs the password too", 11.0)
-                    fg(C_MUTED)
-                }
-            end()
-        }
-
-        // create form — password and expiry are options, not obligations
-        row()
-        gap(8.0)
-            pw := text_field("share_pw", "add a password… (optional)")
-            width(220.0)
-            days := text_field("share_days", "expires in days… (optional)")
-            width(180.0)
-            if state_int("share_busy", 0) == 1 {
-                text("working…", 12.0)
-                fg(C_MUTED)
-            } else if button("Create link") {
-                dnum := 0
-                if trim(days) != "" { dnum = parse_int(trim(days)) }
-                set_int("share_busy", 1)
-                set_str("share_newlink", "")
-                set_str("share_copied", "")
-                set_str("share_err", "")
-                gui_linkcreate(c, g_seq, path, trim(pw), dnum)
-            }
-        end()
-
-        divider()
-        text("Links for this file", 13.0)
-        bold()
-        raw := state_str("share_links", "")
-        if raw == "" {
-            text("loading…", 12.0)
-            fg(C_MUTED)
-        } else {
-            cnt := parse(json_field(raw, ".count"), 0)
-            if cnt == 0 {
-                text("none yet — the one you create appears here", 12.0)
-                fg(C_MUTED)
-            }
-            arr := parse(raw, LinksResp{})
-            for _, l := range arr.links {
-                row()
-                fillw()
-                gap(8.0)
-                    sub := str(l.downloads) + " downloads"
-                    if l.expires_at != "" { sub = sub + " · expires " + l.expires_at }
-                    if l.password_protected { sub = sub + " · password" }
-                    ic2 := col()
-                    fill()
-                        text("link ··· " + substr(l.id, 0, 8), 13.0)
-                        text(sub, 11.0)
-                        fg(C_MUTED)
-                    end()
-                    if button_ghost("revoke") {
-                        gui_linkrevoke(c, g_seq, l.id)
-                    }
-                end()
-            }
-        }
-    end()
-}
-
 func browser_screen() {
     if state_str("share_path", "") != "" { share_screen()  return }
     c := drive_load_config()
@@ -473,11 +346,15 @@ func browser_screen() {
                         if parts[1] == "run" {
                             if parts[0] == "up" { text("uploading " + parts[2] + "…", 12.0) }
                             if parts[0] == "down" { text("downloading " + parts[2] + "…", 12.0) }
+                            if parts[0] == "rm" { text("moving " + parts[2] + " to the bin…", 12.0) }
+                            if parts[0] == "zip" { text("preparing a zip of " + parts[2] + "…", 12.0) }
                             fg(C_MUTED)
                         }
                         if parts[1] == "done" {
                             if parts[0] == "up" { text("uploaded " + parts[2], 12.0) }
-                            if parts[0] == "down" { text("saved " + parts[2] + " to Downloads", 12.0) }
+                            if parts[0] == "down" { text("saved " + parts[2], 12.0) }
+                            if parts[0] == "rm" { text("moved " + parts[2] + " to the bin", 12.0) }
+                            if parts[0] == "zip" { text("zip saved where you chose", 12.0) }
                             fg(C_ACCENT)
                         }
                         if parts[1] == "fail" {
@@ -518,7 +395,24 @@ func browser_screen() {
                         fg(C_MUTED)
                     end()
                 }
+                // display order first — shift+click ranges over exactly what
+                // the eye sees, so the list must exist before any row is drawn
+                order := []string{}
                 pass := 0
+                while pass < 2 {
+                    ii := 0
+                    while ii < len(r.entries) {
+                        oe := r.entries[ii]
+                        odir := 0
+                        if oe.kind == "folder" { odir = 1 }
+                        if (pass == 0 && odir == 1) || (pass == 1 && odir == 0) {
+                            order = append(order, oe.path)
+                        }
+                        ii = ii + 1
+                    }
+                    pass = pass + 1
+                }
+                pass = 0
                 while pass < 2 {
                     i := 0
                     while i < len(r.entries) {
@@ -528,33 +422,37 @@ func browser_screen() {
                         if (pass == 0 && isdir == 1) || (pass == 1 && isdir == 0) {
                             title := e.name
                             if isdir == 1 { title = e.name + "/" } else { title = e.name }
-                            if isdir == 1 {
-                                if list_item(title, entry_sub(e), false) {
-                                    navigate(join_path(state_str("path", "/"), e.name))
+                            // one row shape for files and folders: a click
+                            // selects, a double-click opens (folder) or
+                            // downloads (file), share rides trailing on files
+                            row()
+                            fillw()
+                            gap(6.0)
+                                ic := col()
+                                fill()
+                                padxy(12.0, 10.0)
+                                radius(8.0)
+                                gap(2.0)
+                                if sel_has(e.path) == 1 {
+                                    bg(C_SURFACE2)
+                                    border(1.0, C_ACCENT)
+                                } else if hovered(ic) {
+                                    bg(0x1F1F26FF)
                                 }
-                            } else {
-                                // files carry two verbs: the row downloads, the
-                                // trailing button opens the share sheet
-                                row()
-                                fillw()
-                                gap(6.0)
-                                    ic := col()
-                                    fill()
-                                        text(title, 14.0)
-                                        text(entry_sub(e), 12.0)
-                                        fg(C_MUTED)
-                                    end()
-                                    if hovered(ic) { mdk_cursor(2) }
-                                    if clicked(ic) {
-                                        out := downloads_dir() + "/" + e.name
-                                        job_add("down", e.name)
-                                        gui_down(c, g_seq, e.path, out)
-                                    }
+                                if hovered(ic) { mdk_cursor(2) }
+                                text(title, 14.0)
+                                text(entry_sub(e), 12.0)
+                                fg(C_MUTED)
+                                end()
+                                if clicked(ic) {
+                                    entry_click(e, isdir, order)
+                                }
+                                if isdir == 0 {
                                     if button_ghost("share") {
                                         open_share(e.path, e.name)
                                     }
-                                end()
-                            }
+                                }
+                            end()
                         }
                         i = i + 1
                     }
@@ -563,7 +461,78 @@ func browser_screen() {
             }
         end()
 
-        // bottom strip: back + upload + drop hint + sign out
+        // new-folder row — a small inline form, not a dialog
+        if state_int("nf_open", 0) == 1 {
+            row()
+            fillw()
+            gap(8.0)
+                nf := text_field("nf_name", "name the new folder")
+                width(240.0)
+                if button("create folder") {
+                    nm := trim(nf)
+                    bad := 0
+                    if nm == "" { bad = 1 }
+                    if index(nm, "/") >= 0 { bad = 1 }
+                    if nm == ".." { bad = 1 }
+                    if bad == 1 {
+                        set_str("err", "a folder name is a plain name — no slashes")
+                    } else {
+                        gui_mkdir(c, g_seq, state_str("path", "/"), nm)
+                        set_str("nf_name", "")
+                        set_int("nf_open", 0)
+                    }
+                }
+                if button_ghost("cancel") {
+                    set_str("nf_name", "")
+                    set_int("nf_open", 0)
+                }
+            end()
+        }
+
+        // selection action bar — appears only while something is selected
+        sel := sel_list()
+        if len(sel) > 0 {
+            row()
+            fillw()
+            padxy(10.0, 6.0)
+            radius(8.0)
+            bg(C_SURFACE2)
+            gap(10.0)
+                text(str(len(sel)) + " selected", 13.0)
+                bold()
+                if state_int("delconfirm", 0) == 1 {
+                    text("move them to the bin?", 13.0)
+                    if button("yes, delete") {
+                        set_int("delconfirm", 0)
+                        delete_selected()
+                    }
+                    if button_ghost("keep them") {
+                        set_int("delconfirm", 0)
+                    }
+                } else {
+                    r2 := parse(state_str("entries", ""), EntriesResp{})
+                    fps := sel_file_paths(r2.entries)
+                    if len(fps) == 1 {
+                        if button("download") {
+                            start_downloads(fps)
+                        }
+                    }
+                    if len(fps) >= 2 {
+                        if button("download as zip") {
+                            start_downloads(fps)
+                        }
+                    }
+                    if button_ghost("delete") {
+                        set_int("delconfirm", 1)
+                    }
+                    if button_ghost("clear") {
+                        sel_clear()
+                    }
+                }
+            end()
+        }
+
+        // bottom strip: back + upload + new folder + drop hint + sign out
         row()
         fillw()
         gap(10.0)
@@ -574,10 +543,14 @@ func browser_screen() {
                 }
             }
             if state_int("picker_open", 0) == 1 {
-                text("choosing files…", 12.0)
+                text("choosing…", 12.0)
                 fg(C_MUTED)
             } else if button("upload files") {
-                picker_launch()
+                picker_launch("up")
+            }
+            if button_ghost("new folder") {
+                if state_int("nf_open", 0) == 1 { set_int("nf_open", 0) } else { set_int("nf_open", 1)  focus("nf_name") }
+                animate()
             }
             text("or drop them anywhere", 11.0)
             fg(C_MUTED)
@@ -633,52 +606,6 @@ func handle_drops() {
     upload_paths(paths)
 }
 
-// --- file-picker upload ---------------------------------------------------------
-// zenity runs detached, never in a goroutine: exec/system inside a goroutine
-// deadlocks (machin#954). system() on the UI thread with a backgrounded shell
-// returns at once; the picker writes its list and a .done marker, and the
-// frame loop picks the result up whenever it appears — no blocking, no modal
-// freeze, cancel is just an empty list.
-
-func picker_out(tok) { return "/tmp/machin-drive-pick-" + tok + ".out" }
-func picker_done(tok) { return "/tmp/machin-drive-pick-" + tok + ".done" }
-
-func picker_launch() {
-    if state_int("picker_open", 0) == 1 { return }
-    if system("which zenity >/dev/null 2>&1") != 0 {
-        set_str("err", "the file chooser is not available on this computer — drop files onto the window instead")
-        return
-    }
-    tok := str(mdk_frame_no()) + "-" + env("USER")
-    set_str("picker_tok", tok)
-    set_int("picker_open", 1)
-    x := system("rm -f '" + picker_out(tok) + "' '" + picker_done(tok) + "'")
-    _ = x
-    // zenity's newline separator is a real newline embedded in the command —
-    // filenames with newlines in them are the cost, and they are vanishingly rare
-    cmd := "(zenity --file-selection --multiple --separator='\n' --title='Choose files to upload'" +
-        " > '" + picker_out(tok) + "' 2>/dev/null; echo done > '" + picker_done(tok) + "') >/dev/null 2>&1 &"
-    y := system(cmd)
-    _ = y
-    animate()
-}
-
-func picker_poll() {
-    if state_int("picker_open", 0) == 0 { return }
-    tok := state_str("picker_tok", "")
-    if file_size(picker_done(tok)) < 0 { return }   // still choosing
-    out := read_file(picker_out(tok))
-    z := system("rm -f '" + picker_out(tok) + "' '" + picker_done(tok) + "'")
-    _ = z
-    set_int("picker_open", 0)
-    if trim(out) == "" { return }   // cancelled — nothing to do
-    paths := []string{}
-    for _, line := range split(out, "\n") {
-        if line != "" { paths = append(paths, line) }
-    }
-    upload_paths(paths)
-}
-
 func view() {
     drain_ops()
     jobs_maybe_prune()
@@ -706,9 +633,10 @@ func view() {
         browser_screen()
         handle_drops()
         picker_poll()
+        zip_poll()
     }
 
     // keep frames coming while anything is in the air — spinners, strips,
     // and the detached file chooser, whose answer arrives whenever it does
-    if jobs_active() > 0 || state_int("login_busy", 0) == 1 || state_int("picker_open", 0) == 1 { animate() }
+    if jobs_active() > 0 || state_int("login_busy", 0) == 1 || state_int("picker_open", 0) == 1 || state_int("zip_pack", 0) == 1 { animate() }
 }

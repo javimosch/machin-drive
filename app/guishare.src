@@ -1,0 +1,137 @@
+// guishare.src — the share sheet: create, copy, list and revoke links for
+// one file. Split out of gui.src to keep files small.
+
+// open_share switches the browser into the share sheet for one file.
+func open_share(path, name) {
+    set_str("share_path", path)
+    set_str("share_name", name)
+    set_str("share_err", "")
+    set_str("share_newlink", "")
+    set_str("share_links", "")
+    set_int("share_busy", 1)
+    set_int("share_want_links", 1)
+}
+
+func share_screen() {
+    c := drive_load_config()
+    path := state_str("share_path", "")
+    name := state_str("share_name", path)
+
+    col()
+    fill()
+    pad(16.0)
+    gap(12.0)
+        row()
+        fillw()
+        gap(10.0)
+            text("Share", 20.0)
+            bold()
+            text(name, 14.0)
+            fg(C_MUTED)
+            spacer()
+            if button_ghost("back") {
+                set_str("share_path", "")
+            }
+        end()
+
+        para("Anyone with this link can download the file — no account needed. The link stops working when you delete it here.", 13.0)
+        fg(C_MUTED)
+        // honesty about reachability: a loopback server cannot hand files to
+        // anyone off this machine, and saying so is kinder than a dead link
+        if index(c.server, "127.0.0.1") >= 0 || index(c.server, "localhost") >= 0 {
+            para("This drive lives on this computer — a link only works for people who can reach this computer.", 12.0)
+            fg(0xE0A050FF)
+        }
+
+        errm := state_str("share_err", "")
+        if errm != "" {
+            text(errm, 12.0)
+            fg(RED)
+        }
+
+        // a freshly created link: the one moment the token exists anywhere
+        nl := state_str("share_newlink", "")
+        if nl != "" {
+            tok := json_field(nl, ".token")
+            card()
+            fillw()
+            pad(10.0)
+            gap(6.0)
+                text("Your new link — copy it now, it is shown only once:", 12.0)
+                fg(C_MUTED)
+                row()
+                gap(8.0)
+                    text(c.server + "/s/" + tok, 13.0)
+                    if button("Copy link") {
+                        mdk_set_clipboard(c.server + "/s/" + tok)
+                        set_str("share_copied", "1")
+                    }
+                end()
+                if state_str("share_copied", "") == "1" {
+                    text("copied — paste it anywhere", 11.0)
+                    fg(C_ACCENT)
+                }
+                if json_field(nl, ".password_protected") == "true" {
+                    text("password protected — the recipient needs the password too", 11.0)
+                    fg(C_MUTED)
+                }
+            end()
+        }
+
+        // create form — password and expiry are options, not obligations
+        row()
+        gap(8.0)
+            pw := text_field("share_pw", "add a password… (optional)")
+            width(220.0)
+            days := text_field("share_days", "expires in days… (optional)")
+            width(180.0)
+            if state_int("share_busy", 0) == 1 {
+                text("working…", 12.0)
+                fg(C_MUTED)
+            } else if button("Create link") {
+                dnum := 0
+                if trim(days) != "" { dnum = parse_int(trim(days)) }
+                set_int("share_busy", 1)
+                set_str("share_newlink", "")
+                set_str("share_copied", "")
+                set_str("share_err", "")
+                gui_linkcreate(c, g_seq, path, trim(pw), dnum)
+            }
+        end()
+
+        divider()
+        text("Links for this file", 13.0)
+        bold()
+        raw := state_str("share_links", "")
+        if raw == "" {
+            text("loading…", 12.0)
+            fg(C_MUTED)
+        } else {
+            cnt := parse(json_field(raw, ".count"), 0)
+            if cnt == 0 {
+                text("none yet — the one you create appears here", 12.0)
+                fg(C_MUTED)
+            }
+            arr := parse(raw, LinksResp{})
+            for _, l := range arr.links {
+                row()
+                fillw()
+                gap(8.0)
+                    sub := str(l.downloads) + " downloads"
+                    if l.expires_at != "" { sub = sub + " · expires " + l.expires_at }
+                    if l.password_protected { sub = sub + " · password" }
+                    ic2 := col()
+                    fill()
+                        text("link ··· " + substr(l.id, 0, 8), 13.0)
+                        text(sub, 11.0)
+                        fg(C_MUTED)
+                    end()
+                    if button_ghost("revoke") {
+                        gui_linkrevoke(c, g_seq, l.id)
+                    }
+                end()
+            }
+        }
+    end()
+}
+
