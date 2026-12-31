@@ -1,0 +1,313 @@
+// guisync.src — the sync screen: mappings as rows, an inline add form, and
+// sync-now buttons. The engine does the work; this file only shows it.
+// Mode labels follow what the user sees on screen — the local folder on
+// the left, the drive on the right — never bare up/down jargon.
+
+func sync_mode_label(mode) (s) {
+    s = "both ways"
+    if mode == "down" { s = "drive → folder" }
+    if mode == "up" { s = "folder → drive" }
+    return
+}
+
+func sync_mode_next(mode) (s) {
+    // cycle order: the safe default first, mirrors after
+    s = "both"
+    if mode == "both" { s = "down" }
+    if mode == "down" { s = "up" }
+    if mode == "up" { s = "both" }
+    return
+}
+
+// --- workers ------------------------------------------------------------------
+// one goroutine per sync fire, one event per mapping — the engine calls are
+// blocking but the frame never is
+
+func opw_sync(cfg, seq, only) {
+    maps := load_mappings()
+    i := 0
+    while i < len(maps) {
+        m := maps[i]
+        if only == "" || m.drivepath == only {
+            rep := sync_one(cfg, m)
+            if rep.err == "" {
+                sync_finish(cfg, maps, m)
+            }
+            data := str(rep.downloaded) + "," + str(rep.uploaded) + "," + str(rep.del_remote) + "," +
+                str(rep.del_local) + "," + str(rep.skipped) + "," + str(rep.conflicts)
+            op_emit(seq, "sync", m.drivepath, data, rep.err)
+        }
+        i = i + 1
+    }
+}
+
+func gui_sync(cfg, seq, only) { go opw_sync(cfg, seq, only) }
+
+// sync_fire starts a sync and writes the running job lines — one per
+// mapping, since a sync-all reports per mapping too
+func sync_fire(only) {
+    c := drive_load_config()
+    maps := load_mappings()
+    i := 0
+    n := 0
+    while i < len(maps) {
+        if only == "" || maps[i].drivepath == only {
+            job_add("sync", maps[i].drivepath)
+            n = n + 1
+        }
+        i = i + 1
+    }
+    if n > 0 {
+        g_seq = g_seq + 1
+        gui_sync(c, g_seq, only)
+    }
+    animate()
+}
+
+// sync_note applies a finished mapping sync: swap the running job line for
+// the counts, or the error. The listing behind may have changed — refresh
+func sync_note(ev) {
+    j := state_str("jobs", "")
+    out := ""
+    for _, line := range split(j, "\n") {
+        if line == "" { continue }
+        parts := split(line, "|")
+        if len(parts) >= 3 && parts[0] == "sync" && parts[1] == "run" && parts[2] == ev.path {
+            if ev.err != "" {
+                line = "sync|fail|" + ev.path + " — " + ev.err
+            } else {
+                f := split(ev.data, ",")
+                msg := "in sync"
+                if len(f) >= 6 {
+                    msg = f[0] + " down · " + f[1] + " up"
+                    if f[2] != "0" || f[3] != "0" { msg = msg + " · " + str(int(parse(f[2], 0)) + int(parse(f[3], 0))) + " deleted" }
+                    if f[5] != "0" { msg = msg + " · " + f[5] + " conflicts" }
+                    if f[0] == "0" && f[1] == "0" && f[2] == "0" && f[3] == "0" {
+                        msg = "everything already in sync"
+                    }
+                }
+                line = "sync|done|" + ev.path + " — " + msg
+            }
+        }
+        if out != "" { out = out + "\n" }
+        out = out + line
+    }
+    set_str("jobs", out)
+    if ev.err == "" { refresh_current() }
+    animate()
+}
+
+// --- the screen -----------------------------------------------------------------
+
+func sync_screen() {
+    if key(K_ESCAPE) { set_int("sync_open", 0)  animate() }
+    if key(K_BACKSPACE) { set_int("sync_open", 0)  animate() }
+
+    col()
+    fill()
+    pad(16.0)
+    gap(10.0)
+        row()
+        fillw()
+        gap(10.0)
+            if button_ghost("back") { set_int("sync_open", 0)  animate() }
+            text("Sync folders", 16.0)
+            bold()
+            text("esc or backspace goes back", 11.0)
+            fg(C_MUTED)
+            spacer()
+            maps0 := load_mappings()
+            if len(maps0) > 0 {
+                if button("sync everything") { sync_fire("") }
+            }
+        end()
+
+        text("A mapping ties a drive folder to a folder on this computer. sync copies what changed — the snapshot makes a deletion tell apart from a new file.", 11.5)
+        fg(C_MUTED)
+
+        // sync progress lives here, not in the browser's jobs strip — the
+        // strip is behind this screen and a sync you cannot see is a sync
+        // you do not trust
+        sj := state_str("jobs", "")
+        if sj != "" {
+            col()
+            fillw()
+            gap(2.0)
+                for _, line := range split(sj, "\n") {
+                    if line == "" { continue }
+                    parts := split(line, "|")
+                    if len(parts) < 3 { continue }
+                    if parts[0] != "sync" { continue }
+                    if parts[1] == "run" {
+                        text("syncing " + parts[2] + "…", 12.0)
+                        fg(C_MUTED)
+                    }
+                    if parts[1] == "done" {
+                        text(parts[2], 12.0)
+                        fg(C_ACCENT)
+                    }
+                    if parts[1] == "fail" {
+                        text(parts[2], 12.0)
+                        fg(RED)
+                    }
+                }
+            end()
+        }
+
+        maps := load_mappings()
+        if len(maps) == 0 {
+            col()
+            fillw()
+            center()
+            pad(24.0)
+                text("Nothing is mapped yet", 14.0)
+                fg(C_MUTED)
+            end()
+        }
+        i := 0
+        while i < len(maps) {
+            m := maps[i]
+            row()
+            fillw()
+            padxy(10.0, 8.0)
+            radius(8.0)
+            bg(C_SURFACE)
+            border(1.0, C_BORDER)
+            gap(10.0)
+                col()
+                gap(2.0)
+                    row()
+                    gap(6.0)
+                        text(m.localpath, 13.0)
+                        bold()
+                        text("⇄", 13.0)
+                        fg(C_MUTED)
+                        text(m.drivepath, 13.0)
+                        bold()
+                    end()
+                    row()
+                    gap(8.0)
+                        text(sync_mode_label(m.mode), 11.5)
+                        fg(C_ACCENT)
+                        if m.deletions == "on" {
+                            text("· deletions on", 11.5)
+                            fg(0xB0703CFF)
+                        } else {
+                            text("· deletions off — nothing is ever removed", 11.5)
+                            fg(C_MUTED)
+                        }
+                    end()
+                end()
+                spacer()
+                dp := m.drivepath
+                if button_ghost("sync now") { sync_fire(dp) }
+                if button_ghost("remove") {
+                    kept := []SyncMap{}
+                    j2 := 0
+                    while j2 < len(maps) {
+                        if maps[j2].drivepath != dp { kept = append(kept, maps[j2]) }
+                        j2 = j2 + 1
+                    }
+                    keys := []string{}
+                    rs := []string{}
+                    ls := []string{}
+                    save_store_preserving(kept, keys, rs, ls)
+                    animate()
+                }
+            end()
+            i = i + 1
+        }
+
+        // add form — inline, same shape as new-folder in the browser
+        text("new mapping", 12.0)
+        bold()
+        fg(C_MUTED)
+        row()
+        fillw()
+        gap(8.0)
+            col()
+            gap(2.0)
+                text("drive folder", 10.5)
+                fg(C_MUTED)
+                smd := text_field("sm_drive", "/Photos")
+                width(180.0)
+            end()
+            col()
+            gap(2.0)
+                text("folder on this computer", 10.5)
+                fg(C_MUTED)
+                row()
+                gap(6.0)
+                    sml := text_field("sm_local", "/home/you/Photos")
+                    width(220.0)
+                    if button_ghost("choose…") { picker_launch("mapdir") }
+                end()
+            end()
+            col()
+            gap(2.0)
+                text("which way", 10.5)
+                fg(C_MUTED)
+                curmode := state_str("sm_mode", "both")
+                if button_ghost(sync_mode_label(curmode)) {
+                    set_str("sm_mode", sync_mode_next(curmode))
+                    animate()
+                }
+            end()
+            col()
+            gap(2.0)
+                text("deletions", 10.5)
+                fg(C_MUTED)
+                curdel := state_str("sm_del", "off")
+                dellabel := "off — never remove"
+                if curdel == "on" { dellabel = "on — mirror removals" }
+                if button_ghost(dellabel) {
+                    if curdel == "on" { set_str("sm_del", "off") } else { set_str("sm_del", "on") }
+                    animate()
+                }
+            end()
+        end()
+        row()
+        gap(8.0)
+            if button("add mapping") {
+                dp := trim(smd)
+                lp := trim(sml)
+                bad := ""
+                if dp == "" { bad = "name the drive folder — / for the whole drive, /Photos for one folder" }
+                if lp == "" { bad = "name the local folder" }
+                if bad == "" {
+                    if has_prefix(dp, "/") == false { dp = "/" + dp }
+                    if has_prefix(lp, "~/") { lp = env("HOME") + substr(lp, 1, len(lp)) }
+                    dup := 0
+                    k := 0
+                    while k < len(maps) {
+                        if maps[k].drivepath == dp { dup = 1 }
+                        k = k + 1
+                    }
+                    if dup == 1 {
+                        bad = dp + " is already mapped — remove it first to change it"
+                    }
+                }
+                if bad != "" {
+                    set_str("err", bad)
+                } else {
+                    maps2 := load_mappings()
+                    maps2 = append(maps2, SyncMap{drivepath: dp, localpath: lp,
+                        mode: state_str("sm_mode", "both"), deletions: state_str("sm_del", "off")})
+                    keys := []string{}
+                    rs := []string{}
+                    ls := []string{}
+                    save_store_preserving(maps2, keys, rs, ls)
+                    set_str("sm_drive", "")
+                    set_str("sm_local", "")
+                    set_str("err", "")
+                    animate()
+                }
+            }
+            errm := state_str("err", "")
+            if errm != "" {
+                text(errm, 11.5)
+                fg(RED)
+            }
+        end()
+    end()
+}

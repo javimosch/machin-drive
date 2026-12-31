@@ -16,6 +16,8 @@ type DriveConfig struct {
     refresh_token string
 }
 
+type EntriesResp struct { drive string  path string  count int  entries []DriveEntry }
+
 type DriveEntry struct {
     id string
     name string
@@ -316,7 +318,10 @@ func drive_upload(cfg, parent, name, filebytes, ctype) (err) {
     if status == 413 { err = "the file is larger than the server's upload limit"  return }
     // the hook answers 201 Created — anything 2xx is success
     if status < 200 || status >= 300 {
+        // the hook's errors are flat ({error: ...}), nested is the script
+        // shape — take whichever is real so callers can pattern-match them
         m := json_field(resp, ".error.message")
+        if m == "" { m = json_field(resp, ".error") }
         if m == "" { m = "the upload was refused (status " + str(status) + ")" }
         err = m
         return

@@ -1,0 +1,135 @@
+// clisync.src — the map and sync verbs. The sync engine is agent-first
+// like everything else: mappings are data, sync reports are JSON, and the
+// window is just another caller.
+
+// map add <drive-path> <local-path> [--mode up|down|both] [--deletions on|off]
+// map list
+// map rm <drive-path>
+func cmd_map(a) {
+    sub := cli_positional(a, 0)
+    if sub == "add" {
+        dp := cli_positional(a, 1)
+        lp := cli_positional(a, 2)
+        if dp == "" || lp == "" {
+            emit_error(82, "validation_error", "map add needs a drive path and a local path", false,
+                "[\"machin-drive map add /Photos ~/Photos --mode both --deletions off\"]")
+        }
+        if index(dp, "\t") >= 0 || index(lp, "\t") >= 0 || index(dp, "\n") >= 0 || index(lp, "\n") >= 0 {
+            emit_error(82, "validation_error", "paths with tabs or newlines cannot be mapped", false, "[]")
+        }
+        mode := cli_flagval(a, "--mode")
+        if mode == "" { mode = "both" }
+        if mode != "up" && mode != "down" && mode != "both" {
+            emit_error(82, "validation_error", "mode must be up, down or both", false, "[]")
+        }
+        del := cli_flagval(a, "--deletions")
+        if del == "" { del = "off" }
+        if del != "on" && del != "off" {
+            emit_error(82, "validation_error", "deletions must be on or off", false, "[]")
+        }
+        if has_prefix(dp, "/") == false { dp = "/" + dp }
+        // expand a leading ~/ — users write it, the shell usually eats it
+        if has_prefix(lp, "~/") { lp = env("HOME") + substr(lp, 1, len(lp)) }
+        maps := load_mappings()
+        i := 0
+        while i < len(maps) {
+            if maps[i].drivepath == dp {
+                emit_error(90, "already_mapped", dp + " is already mapped — remove it first to change it", false,
+                    "[\"machin-drive map rm " + dp + "\"]")
+            }
+            i = i + 1
+        }
+        maps = append(maps, SyncMap{drivepath: dp, localpath: lp, mode: mode, deletions: del})
+        keys := []string{}
+        rs := []string{}
+        ls := []string{}
+        save_store_preserving(maps, keys, rs, ls)
+        println("{\"ok\":true,\"command\":\"map add\",\"mapping\":{\"drive_path\":" + json(dp) +
+            ",\"local_path\":" + json(lp) + ",\"mode\":" + json(mode) + ",\"deletions\":" + json(del) + "}}")
+        exit(0)
+    }
+    if sub == "list" || sub == "" {
+        maps := load_mappings()
+        out := ""
+        i := 0
+        while i < len(maps) {
+            m := maps[i]
+            if i > 0 { out = out + "," }
+            out = out + "{\"drive_path\":" + json(m.drivepath) + ",\"local_path\":" + json(m.localpath) +
+                ",\"mode\":" + json(m.mode) + ",\"deletions\":" + json(m.deletions) + "}"
+            i = i + 1
+        }
+        println("{\"ok\":true,\"command\":\"map list\",\"mappings\":[" + out + "]}")
+        exit(0)
+    }
+    if sub == "rm" || sub == "remove" {
+        dp := cli_positional(a, 1)
+        if dp == "" {
+            emit_error(82, "validation_error", "map rm needs the drive path of the mapping", false, "[]")
+        }
+        if has_prefix(dp, "/") == false { dp = "/" + dp }
+        maps := load_mappings()
+        kept := []SyncMap{}
+        found := 0
+        i := 0
+        while i < len(maps) {
+            if maps[i].drivepath == dp { found = 1 } else { kept = append(kept, maps[i]) }
+            i = i + 1
+        }
+        if found == 0 {
+            emit_error(90, "not_mapped", dp + " is not mapped", false, "[\"machin-drive map list\"]")
+        }
+        keys := []string{}
+        rs := []string{}
+        ls := []string{}
+        save_store_preserving(kept, keys, rs, ls)
+        println("{\"ok\":true,\"command\":\"map rm\",\"drive_path\":" + json(dp) + "}")
+        exit(0)
+    }
+    emit_error(82, "validation_error", "map needs a sub-command: add, list or rm", false,
+        "[\"machin-drive map add /Docs ~/Docs --mode both\"]")
+}
+
+// sync [drive-path] — one mapping or all of them; the report is one JSON
+// object per mapping inside an array, so agents can branch on counts
+func cmd_sync(a) {
+    c := must_config()
+    only := cli_positional(a, 0)
+    if only != "" && has_prefix(only, "/") == false { only = "/" + only }
+    maps := load_mappings()
+    if len(maps) == 0 {
+        emit_error(90, "no_mappings", "nothing is mapped yet", false,
+            "[\"machin-drive map add /Docs ~/Docs --mode both\"]")
+    }
+    out := ""
+    n := 0
+    rc := 0
+    i := 0
+    while i < len(maps) {
+        m := maps[i]
+        if only != "" && m.drivepath != only { i = i + 1  continue }
+        rep := sync_one(c, m)
+        if rep.err == "" {
+            sync_finish(c, maps, m)
+        } else {
+            rc = 111
+        }
+        if n > 0 { out = out + "," }
+        out = out + "{\"drive_path\":" + json(rep.drivepath) + ",\"local_path\":" + json(rep.localpath) +
+            ",\"mode\":" + json(rep.mode) +
+            ",\"downloaded\":" + str(rep.downloaded) + ",\"uploaded\":" + str(rep.uploaded) +
+            ",\"deleted_remote\":" + str(rep.del_remote) + ",\"deleted_local\":" + str(rep.del_local) +
+            ",\"skipped\":" + str(rep.skipped) + ",\"conflicts\":" + str(rep.conflicts)
+        if rep.err != "" {
+            out = out + ",\"error\":" + json(rep.err)
+        }
+        out = out + "}"
+        n = n + 1
+        i = i + 1
+    }
+    if n == 0 {
+        emit_error(90, "not_mapped", only + " is not mapped", false, "[\"machin-drive map list\"]")
+    }
+    println("{\"ok\":" + json(rc == 0) + ",\"command\":\"sync\",\"reports\":[" + out + "]}")
+    exit(rc)
+}

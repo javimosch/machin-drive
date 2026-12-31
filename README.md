@@ -12,7 +12,18 @@ machin-drive mv /Documents/report.pdf /Documents/client
 machin-drive rm /Documents/client/report.pdf    # to the bin — recoverable
 machin-drive quota
 machin-drive status
+
+# folder sync — tie a drive folder to a local one, then sync copies what changed
+machin-drive map add /Photos ~/Photos --mode both --deletions off
+machin-drive map list
+machin-drive sync            # all mappings, or: sync /Photos
+machin-drive map rm /Photos
 ```
+
+Sync modes: `down` (drive is truth), `up` (folder is truth), `both`
+(snapshot-refereed two-way, newest wins a conflict). `deletions on` propagates
+removals — to the bin on the drive side, plain deletes on yours — so it is
+off by default. The window's sync screen is the same engine with buttons.
 
 Every command prints JSON on stdout and uses semantic exit codes — agents
 are first-class users. The window (drag-in upload, share links, plain-words

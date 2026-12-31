@@ -66,5 +66,25 @@ chk "ls before login exits 80" "$(MACHIN_DRIVE_HOME=$W/none $MD ls >/dev/null 2>
 chk "bad login exits 83" "$(echo wrong | $MD login --server http://127.0.0.1:$PORT --email spike@example.org --password-stdin >/dev/null 2>&1; echo $?)" "83"
 chk "down missing is typed error" "$($MD down /nope.bin 2>/dev/null | jqv "['ok']")" "False"
 
+# --- sync: mappings + the four behaviors that must never regress
+mkdir -p "$W/lcl"
+echo one > "$W/lcl/one.txt"
+$MD mkdir /Sync >/dev/null 2>&1
+chk "map add" "$($MD map add /Sync "$W/lcl" --mode both --deletions on | jqv "['ok']")" "True"
+chk "map list shows it" "$($MD map list | jqv "['mappings'][0]['mode']")" "both"
+chk "sync uploads new local file" "$($MD sync | jqv "['reports'][0]['uploaded']")" "1"
+chk "sync is idempotent" "$($MD sync | jqv "['reports'][0]['skipped']")" "1"
+echo two > "$W/two.txt" && $MD up "$W/two.txt" /Sync/ >/dev/null 2>&1
+chk "sync downloads new remote file" "$($MD sync | jqv "['reports'][0]['downloaded']")" "1"
+chk "downloaded bytes correct" "$(cat "$W/lcl/two.txt" 2>/dev/null)" "two"
+echo edited > "$W/lcl/one.txt"
+chk "local edit uploads in both mode" "$($MD sync | jqv "['reports'][0]['uploaded']")" "1"
+chk "remote got the edit" "$($MD down /Sync/one.txt --out "$W/vfy.txt" >/dev/null 2>&1; cat "$W/vfy.txt")" "edited"
+rm "$W/lcl/two.txt"
+chk "local deletion bins remote (deletions on)" "$($MD sync | jqv "['reports'][0]['deleted_remote']")" "1"
+chk "remote really lost it" "$($MD ls /Sync | jqv "['count']")" "1"
+chk "map rm" "$($MD map rm /Sync | jqv "['ok']")" "True"
+chk "sync with no mappings is typed error" "$($MD sync 2>/dev/null | jqv "['error']['type']")" "no_mappings"
+
 echo "[$PASS passed, $FAIL failed]"
 [ "$FAIL" = 0 ]

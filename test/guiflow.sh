@@ -270,5 +270,21 @@ chk "drop folder: deep file present" "$(lsv /Photos/2024/holiday)" "['beach.jpg'
 chk "drop folder: bytes correct" "$($MD down /Photos/2024/cat.jpg --out "$W/catgot.bin" >/dev/null 2>&1; cat "$W/catgot.bin" 2>/dev/null)" "jpegbytes"
 
 
+# --- 14. sync screen: a CLI-made mapping synced through the window —
+# positions measured on the real screen shot: sync button x516 y80, the
+# row's sync-now x725 y118. /Photos carries the nested drop-tree fixtures
+mkdir -p "$W/maplocal"
+$MD map add /Photos "$W/maplocal" --mode down >/dev/null 2>&1
+run syncscr 600 --wait 60 --click 516 80 --wait 30 --click 725 118 --wait 250
+chk "gui sync now: nested file landed locally" "$(cat "$W/maplocal/2024/holiday/beach.jpg" 2>/dev/null)" "morebytes"
+chk "gui sync now: top-level file landed" "$(cat "$W/maplocal/top.txt" 2>/dev/null)" "loose"
+
+# --- 15. add form: typing both paths + clicking add creates the mapping.
+# positions from the same shot: drive field x95 y204, local x315 y204,
+# add-mapping x75 y251 — the one existing row keeps the form where measured
+run syncform 500 --wait 60 --click 516 80 --wait 30 --click 95 204 --wait 8 --type /Docs --wait 5 --click 315 204 --wait 8 --type "$W/formlocal" --wait 5 --click 75 251 --wait 60
+chk "gui add form: mapping created" "$($MD map list 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["mappings"]))' 2>/dev/null)" "2"
+
+
 echo "[$PASS passed, $FAIL failed]"
 [ "$FAIL" = 0 ]

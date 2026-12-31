@@ -297,7 +297,7 @@ func cli_help() {
     println("{\"ok\":true,\"commands\":[" +
         "\"login --server <url> --email <e> [--password <p>|--password-stdin]\"," +
         "\"ls [path]\",\"up <file> [drive-path]\",\"down <drive-path> [--out <file>]\"," +
-        "\"mkdir <path>\",\"rm <path>\",\"mv <path> <to-folder>\",\"share <path> [--password pw] [--expires-days n]\",\"shares [path]\",\"unshare <link-id>\",\"quota\",\"status\"" +
+        "\"mkdir <path>\",\"rm <path>\",\"mv <path> <to-folder>\",\"share <path> [--password pw] [--expires-days n]\",\"shares [path]\",\"unshare <link-id>\",\"quota\",\"status\",\"map add\\|list\\|rm\",\"sync [drive-path]\"" +
         "],\"version\":" + json(VERSION) + "}")
     exit(0)
 }
@@ -325,6 +325,8 @@ export func mdk_cli() (rc) {
     if cmd == "shares" { cmd_shares(a) }
     if cmd == "unshare" { cmd_unshare(a) }
     if cmd == "quota" { cmd_quota(a) }
+    if cmd == "map" { cmd_map(a) }
+    if cmd == "sync" { cmd_sync(a) }
     if cmd == "status" { cmd_status(a) }
     if cmd == "local" {
         err := ensure_local_drive()

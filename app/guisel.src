@@ -514,6 +514,9 @@ func picker_launch(purpose) {
     if purpose == "dir" {
         zargs = "--file-selection --directory --title='Choose where to save'"
     }
+    if purpose == "mapdir" {
+        zargs = "--file-selection --directory --title='Choose the folder to keep in sync'"
+    }
     cmd := "(zenity " + zargs +
         " > '" + picker_out(tok) + "' 2>/dev/null; echo done > '" + picker_done(tok) + "') >/dev/null 2>&1 &"
     y := system(cmd)
@@ -538,6 +541,9 @@ func picker_poll() {
     if len(paths) == 0 { return }
     if purpose == "dir" {
         finish_download_picker(paths[0])
+    } else if purpose == "mapdir" {
+        set_str("sm_local", paths[0])
+        animate()
     } else {
         upload_paths(paths)
     }

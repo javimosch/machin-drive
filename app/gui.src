@@ -16,7 +16,6 @@ type ShareLink struct {
 
 type LinksResp struct { links []ShareLink }
 
-type EntriesResp struct { drive string  path string  count int  entries []DriveEntry }
 
 var INK = 0x18183CFF
 var PAPER = 0xFFFFFFFF
@@ -68,6 +67,10 @@ func apply_op(ev) {
     if ev.kind == "rm" {
         job_done("rm", ev.path, "", ev.err)
         if ev.err != "" { set_str("err", ev.err) } else { refresh_current() }
+        return
+    }
+    if ev.kind == "sync" {
+        sync_note(ev)
         return
     }
     if ev.kind == "mkdir" {
@@ -329,6 +332,7 @@ func browser_screen() {
     if state_str("share_path", "") != "" { share_screen()  return }
     if state_str("prev_name", "") != "" { preview_screen()  return }
     if help_open() == 1 { help_screen()  return }
+    if state_int("sync_open", 0) == 1 { sync_screen()  return }
     c := drive_load_config()
     browser_keys()
 
@@ -390,6 +394,7 @@ func browser_screen() {
                 }
             }
             spacer()
+            if button_ghost("sync") { set_int("sync_open", 1)  animate() }
             // list/cards — one toggle, always showing where it goes, not
             // where you are
             if state_str("view", "list") == "list" {
@@ -444,6 +449,7 @@ func browser_screen() {
                             if parts[0] == "rm" { text("moving " + parts[2] + " to the bin…", 12.0) }
                             if parts[0] == "zip" { text("preparing a zip of " + parts[2] + "…", 12.0) }
                             if parts[0] == "treeup" { text(parts[2], 12.0) }
+                            if parts[0] == "sync" { text("syncing " + parts[2] + "…", 12.0) }
                             fg(C_MUTED)
                         }
                         if parts[1] == "done" {
@@ -452,6 +458,7 @@ func browser_screen() {
                             if parts[0] == "rm" { text("moved " + parts[2] + " to the bin", 12.0) }
                             if parts[0] == "zip" { text("zip saved where you chose", 12.0) }
                             if parts[0] == "treeup" { text(parts[2], 12.0) }
+                            if parts[0] == "sync" { text(parts[2], 12.0) }
                             fg(C_ACCENT)
                         }
                         if parts[1] == "fail" {

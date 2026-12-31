@@ -1,0 +1,278 @@
+// syncengine.src — folder mapping and sync. Headless engine layer: no GUI
+// types, no state store — the CLI face drives it directly and the window
+// drives it inside a worker goroutine. The design contract:
+//
+//   a mapping pairs one drive folder with one local folder
+//   mode: "down" (drive → folder), "up" (folder → drive), "both"
+//   deletions: "on" propagates them, "off" only ever adds and updates
+//   a snapshot of both sides at last sync is what makes "deleted here,
+//   still there" distinguishable from "new file" — without it every
+//   two-way sync is a coin flip
+//
+// remote deletes go to the drive's bin (recoverable by nature); local
+// deletes are plain removes — so deletions=off is the safe default and
+// the UI says what each side means.
+//
+// Storage is line-based, not JSON: snapshots are dynamic key-value shapes
+// that MFL's typed struct parse cannot represent, and paths never carry
+// tabs or newlines because mapping creation rejects them.
+
+func sync_store_path() (p) {
+    p = drive_home() + "/sync.txt"
+    return
+}
+
+type SyncMap struct {
+    drivepath string
+    localpath string
+    mode string
+    deletions string
+}
+
+// load_mappings reads the map lines of the store. Missing store is fine —
+// a drive with no mappings is the common case.
+func load_mappings() (out) {
+    out = []SyncMap{}
+    raw := read_file(sync_store_path())
+    if raw == "" { return }
+    for _, line := range split(raw, "\n") {
+        if line == "" { continue }
+        f := split(line, "\t")
+        if len(f) < 5 { continue }
+        if f[0] != "map" { continue }
+        out = append(out, SyncMap{drivepath: f[1], localpath: f[2], mode: f[3], deletions: f[4]})
+    }
+    return
+}
+
+// load_snaps reads the snapshot lines for one mapping index into two
+// parallel string maps encoded as newline-joined "relpath size mtime"
+// triples — lookups scan, trees are small, simplicity wins.
+func load_snaps(key) (rmap, lmap) {
+    rmap = ""
+    lmap = ""
+    raw := read_file(sync_store_path())
+    if raw == "" { return }
+    tag := "snap\t" + key + "\t"
+    for _, line := range split(raw, "\n") {
+        if line == "" { continue }
+        if has_prefix(line, tag) == false { continue }
+        rest := substr(line, len(tag), len(line))
+        side := substr(rest, 0, 1)
+        body := substr(rest, 2, len(rest))
+        if side == "r" { if rmap != "" { rmap = rmap + "\n" }  rmap = rmap + body }
+        if side == "l" { if lmap != "" { lmap = lmap + "\n" }  lmap = lmap + body }
+    }
+    return
+}
+
+func snap_get(m, rel) (sig, found) {
+    sig = ""
+    found = 0
+    if m == "" { return }
+    for _, line := range split(m, "\n") {
+        if line == "" { continue }
+        f := split(line, "\t")
+        if len(f) < 3 { continue }
+        if f[0] == rel { sig = f[1] + ":" + f[2]  found = 1  return }
+    }
+    return
+}
+
+// save_store rewrites the whole store: mappings as given, plus freshly
+// scanned snapshots for the mapping indexes in snapidx (rmap/lmap per).
+// The whole-file rewrite keeps the format trivially consistent — the file
+// is small by construction.
+func save_store(maps, keys, rsnaps, lsnaps) {
+    out := ""
+    i := 0
+    while i < len(maps) {
+        m := maps[i]
+        out = out + "map\t" + m.drivepath + "\t" + m.localpath + "\t" + m.mode + "\t" + m.deletions + "\n"
+        i = i + 1
+    }
+    j := 0
+    while j < len(keys) {
+        key := keys[j]
+        for _, line := range split(rsnaps[j], "\n") {
+            if line == "" { continue }
+            out = out + "snap\t" + key + "\tr\t" + line + "\n"
+        }
+        for _, line := range split(lsnaps[j], "\n") {
+            if line == "" { continue }
+            out = out + "snap\t" + key + "\tl\t" + line + "\n"
+        }
+        j = j + 1
+    }
+    if system("mkdir -p '" + drive_home() + "'") != 0 { return }
+    x := write_file(sync_store_path(), out)
+    _ = x
+}
+
+// save_store_preserving rewrites the store like save_store but carries over
+// snapshot lines for mappings outside keys — one mapping synced alone must
+// not forget the others' snapshots
+func save_store_preserving(maps, keys, rsnaps, lsnaps) {
+    keep := ""
+    raw := read_file(sync_store_path())
+    if raw != "" {
+        for _, line := range split(raw, "\n") {
+            if has_prefix(line, "snap\t") == false { continue }
+            f := split(line, "\t")
+            if len(f) < 4 { continue }
+            if arr_index_str(keys, f[1]) < 0 {
+                keep = keep + line + "\n"
+            }
+        }
+    }
+    out := ""
+    i := 0
+    while i < len(maps) {
+        m := maps[i]
+        out = out + "map\t" + m.drivepath + "\t" + m.localpath + "\t" + m.mode + "\t" + m.deletions + "\n"
+        i = i + 1
+    }
+    out = out + keep
+    j := 0
+    while j < len(keys) {
+        key := keys[j]
+        for _, line := range split(rsnaps[j], "\n") {
+            if line == "" { continue }
+            out = out + "snap\t" + key + "\tr\t" + line + "\n"
+        }
+        for _, line := range split(lsnaps[j], "\n") {
+            if line == "" { continue }
+            out = out + "snap\t" + key + "\tl\t" + line + "\n"
+        }
+        j = j + 1
+    }
+    if system("mkdir -p '" + drive_home() + "'") != 0 { return }
+    x := write_file(sync_store_path(), out)
+    _ = x
+}
+
+func arr_index_str(arr, v) (ix) {
+    ix = 0 - 1
+    i := 0
+    while i < len(arr) {
+        if arr[i] == v { ix = i  return }
+        i = i + 1
+    }
+    return
+}
+
+// --- enumeration ------------------------------------------------------------
+
+// walk_remote recursively lists the drive folder, returning newline-joined
+// "relpath<TAB>size<TAB>updated_at" lines for files (folders are implicit
+// in file paths). rel is the entry's drive path minus the mapping root.
+func walk_remote(cfg, root, rpath, acc) (out, err) {
+    out = acc
+    err = ""
+    v, e := drive_op_ls(cfg, rpath)
+    if e != "" { err = e  return }
+    r := parse(v, EntriesResp{})
+    i := 0
+    while i < len(r.entries) {
+        ent := r.entries[i]
+        if ent.kind == "folder" {
+            out, err = walk_remote(cfg, root, ent.path, out)
+            if err != "" { return }
+        } else {
+            rel := ent.path
+            if root != "/" {
+                if has_prefix(rel, root + "/") { rel = substr(rel, len(root) + 1, len(rel)) }
+            } else {
+                if has_prefix(rel, "/") { rel = substr(rel, 1, len(rel)) }
+            }
+            if out != "" { out = out + "\n" }
+            out = out + rel + "\t" + str(ent.size) + "\t" + ent.updated_at
+        }
+        i = i + 1
+    }
+    return
+}
+
+// walk_local mirrors the remote one over the filesystem — same triple
+// format, mtime in stat units. BFS is unnecessary here (no mkdir ordering
+// constraint); depth-first recursion is fine.
+func walk_local(root, relbase, acc) (out) {
+    out = acc
+    abs := root
+    if relbase != "" { abs = root + "/" + relbase }
+    if is_dir(abs) == false { return }
+    for _, ent := range list_dir(abs) {
+        childrel := ent
+        if relbase != "" { childrel = relbase + "/" + ent }
+        kind, sz, mt := stat(abs + "/" + ent)
+        if kind == 2 {
+            out = walk_local(root, childrel, out)
+        }
+        if kind == 1 {
+            if out != "" { out = out + "\n" }
+            out = out + childrel + "\t" + str(sz) + "\t" + str(mt)
+        }
+    }
+    return
+}
+
+func sig_of(line) (rel, sig) {
+    rel = ""
+    sig = ""
+    f := split(line, "\t")
+    if len(f) < 3 { return }
+    rel = f[0]
+    sig = f[1] + ":" + f[2]
+    return
+}
+
+// scan lines → parallel arrays, because MFL has no maps; trees are small
+func scan_split(scan) (rels, sigs) {
+    rels = []string{}
+    sigs = []string{}
+    if scan == "" { return }
+    for _, line := range split(scan, "\n") {
+        if line == "" { continue }
+        rel, sig := sig_of(line)
+        if rel == "" { continue }
+        rels = append(rels, rel)
+        sigs = append(sigs, sig)
+    }
+    return
+}
+
+func arr_index(arr, v) (ix) {
+    ix = 0 - 1
+    i := 0
+    while i < len(arr) {
+        if arr[i] == v { ix = i  return }
+        i = i + 1
+    }
+    return
+}
+
+// iso_unix converts the server's updated_at to unix seconds for the
+// newest-wins comparison — same machine, same clock, close enough.
+func iso_unix(iso) (u) {
+    u = 0
+    if len(iso) < 19 { return }
+    y := int(parse(substr(iso, 0, 4), 0))
+    mo := int(parse(substr(iso, 5, 7), 0))
+    d := int(parse(substr(iso, 8, 10), 0))
+    hh := int(parse(substr(iso, 11, 13), 0))
+    mm := int(parse(substr(iso, 14, 16), 0))
+    ss := int(parse(substr(iso, 17, 19), 0))
+    // days since epoch, civil — the compact howard-hinnant formula
+    yy := y
+    if mo <= 2 { yy = yy - 1 }
+    era := yy / 400
+    if yy < 0 { era = (yy - 399) / 400 }
+    yoe := yy - era * 400
+    mp := mo + 9
+    if mo > 2 { mp = mo - 3 }
+    doy := (153 * mp + 2) / 5 + d - 1
+    doe := yoe * 365 + yoe / 4 - yoe / 100 + doy
+    days := era * 146097 + doe - 719468
+    u = days * 86400 + hh * 3600 + mm * 60 + ss
+    return
+}
