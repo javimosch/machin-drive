@@ -22,8 +22,19 @@ machin-drive map rm /Photos
 
 Sync modes: `down` (drive is truth), `up` (folder is truth), `both`
 (snapshot-refereed two-way, newest wins a conflict). `deletions on` propagates
-removals — to the bin on the drive side, plain deletes on yours — so it is
-off by default. The window's sync screen is the same engine with buttons.
+removals — to the bin on the drive side, to a trash folder on yours — and
+only for files the snapshot proves existed on both sides at last sync, so it
+is off by default. The window's sync screen is the same engine with buttons.
+
+The safety contract, because sync touches your files:
+
+- no snapshot, no deletions — a first sync can never remove anything
+- a missing/emptied mapped root stops the run with a typed error instead
+  of propagating the wipe
+- when both sides changed the same file, both versions survive: newest
+  wins the name, the loser moves aside as `<name>.conflict-<time>`
+- displaced local files land in `~/.local/share/machin-drive/trash/`,
+  never `rm` — remote ones land in the drive's bin either way
 
 Every command prints JSON on stdout and uses semantic exit codes — agents
 are first-class users. The window (drag-in upload, share links, plain-words
