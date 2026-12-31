@@ -86,5 +86,94 @@ chk "remote really lost it" "$($MD ls /Sync | jqv "['count']")" "1"
 chk "map rm" "$($MD map rm /Sync | jqv "['ok']")" "True"
 chk "sync with no mappings is typed error" "$($MD sync 2>/dev/null | jqv "['error']['type']")" "no_mappings"
 
+# --- data-loss regressions (v0.6.1): each of these destroyed data on 0.6.0
+
+# A: first-sync down+deletions-on wiped local-only files for good
+mkdir -p "$W/caseA"
+echo mine > "$W/caseA/local-only.txt"
+$MD mkdir /CaseA >/dev/null 2>&1
+echo remote > "$W/ra.txt" && $MD up "$W/ra.txt" /CaseA/ >/dev/null 2>&1
+$MD map add /CaseA "$W/caseA" --mode down --deletions on >/dev/null 2>&1
+$MD sync >/dev/null 2>&1
+chk "A: local-only file survives first down sync" "$(cat "$W/caseA/local-only.txt" 2>/dev/null)" "mine"
+chk "A: remote file downloaded normally" "$(cat "$W/caseA/ra.txt" 2>/dev/null)" "remote"
+$MD map rm /CaseA >/dev/null 2>&1
+
+# B: a missing or emptied local root must stop the run, not empty the drive
+mkdir -p "$W/caseB"
+echo keep > "$W/caseB/keep.txt"
+$MD mkdir /CaseB >/dev/null 2>&1
+$MD map add /CaseB "$W/caseB" --mode both --deletions on >/dev/null 2>&1
+$MD sync >/dev/null 2>&1
+mv "$W/caseB" "$W/caseB-away"
+RB=$($MD sync 2>/dev/null)
+chk "B: missing root is a typed error" "$(echo "$RB" | grep -c sync_local_root_missing)" "1"
+chk "B: remote untouched when root missing" "$($MD ls /CaseB | jqv "['count']")" "1"
+mkdir -p "$W/caseB"
+RB2=$($MD sync 2>/dev/null)
+chk "B: empty scan vs nonempty snapshot stops" "$(echo "$RB2" | grep -c sync_empty_scan_local)" "1"
+chk "B: remote untouched when scan empty" "$($MD ls /CaseB | jqv "['count']")" "1"
+rm -rf "$W/caseB"; mv "$W/caseB-away" "$W/caseB"
+$MD sync >/dev/null 2>&1
+$MD map rm /CaseB >/dev/null 2>&1
+
+# C: first-sync both-mode conflict must keep both versions, not overwrite silently
+mkdir -p "$W/caseC" "$W/cseed"
+echo local-version > "$W/caseC/both.txt"
+echo remote-version > "$W/cseed/both.txt"
+$MD mkdir /CaseC >/dev/null 2>&1
+$MD up "$W/cseed/both.txt" /CaseC/ >/dev/null 2>&1
+$MD map add /CaseC "$W/caseC" --mode both --deletions off >/dev/null 2>&1
+RC=$($MD sync 2>/dev/null)
+chk "C: conflict is counted" "$(echo "$RC" | jqv "['reports'][0]['conflicts']")" "1"
+chk "C: local content survives" "$(grep -l local-version "$W/caseC"/* 2>/dev/null | wc -l)" "1"
+chk "C: remote content present locally" "$(grep -l remote-version "$W/caseC"/* 2>/dev/null | wc -l)" "1"
+chk "C: conflict copy carries the name" "$(ls "$W/caseC" | grep -c conflict)" "1"
+$MD map rm /CaseC >/dev/null 2>&1
+
+# D: a quote in a remote name reached system() in 0.6.0 — shell injection.
+# The payload is slash-free (a slash can never be inside one filename):
+# x'$(touch ~/INJ-SYNC)' — if any shell ever evaluates it, the proof file
+# appears in the sync process's HOME, which the test redirects to a fake.
+rm -rf "$W/cwd"; mkdir -p "$W/cwd"
+mkdir -p "$W/caseD" "$W/qseed"
+INJ="x'"'$(touch INJ-SYNC)'"'"
+$MD mkdir /CaseD >/dev/null 2>&1
+$MD mkdir "/CaseD/$INJ" >/dev/null 2>&1
+echo payload > "$W/qseed/data.txt"
+$MD up "$W/qseed/data.txt" "/CaseD/$INJ/" >/dev/null 2>&1
+chk "D: fixture could create the quoted tree" "$($MD ls "/CaseD/$INJ" 2>/dev/null | jqv "['count']")" "1"
+$MD map add /CaseD "$W/caseD" --mode down >/dev/null 2>&1
+# the payload writes into the shell's cwd — run sync from a controlled one
+(cd "$W/cwd" && $MD sync >/dev/null 2>&1)
+chk "D: quote in name runs no shell" "$(ls "$W/cwd/INJ-SYNC" 2>/dev/null | wc -l)" "0"
+chk "D: quoted folder tree downloaded" "$(cat "$W/caseD/$INJ/data.txt" 2>/dev/null)" "payload"
+$MD map rm /CaseD >/dev/null 2>&1
+
+# E: an unreadable local file must never upload as empty
+mkdir -p "$W/caseE"
+echo secret > "$W/caseE/noread.txt"
+chmod 000 "$W/caseE/noread.txt"
+$MD mkdir /CaseE >/dev/null 2>&1
+$MD map add /CaseE "$W/caseE" --mode up >/dev/null 2>&1
+RE=$($MD sync 2>/dev/null)
+chk "E: unreadable file is a typed error" "$(echo "$RE" | grep -c unreadable)" "1"
+chk "E: nothing empty uploaded" "$($MD ls /CaseE 2>/dev/null | jqv "['count']")" "0"
+chmod 644 "$W/caseE/noread.txt" 2>/dev/null
+$MD map rm /CaseE >/dev/null 2>&1
+
+# F: a down-mode overwrite must displace the local copy into the trash, not destroy it
+mkdir -p "$W/caseF"
+echo original > "$W/caseF/f.txt"
+$MD mkdir /CaseF >/dev/null 2>&1
+$MD map add /CaseF "$W/caseF" --mode down >/dev/null 2>&1
+$MD sync >/dev/null 2>&1
+echo edited-local > "$W/caseF/f.txt"
+mkdir -p "$W/fseed" && echo remote-f > "$W/fseed/f.txt" && $MD up "$W/fseed/f.txt" /CaseF/ >/dev/null 2>&1
+$MD sync >/dev/null 2>&1
+chk "F: overwritten local edit lands in trash" "$(cat "$W"/home/trash/*/f.txt 2>/dev/null)" "edited-local"
+chk "F: main copy is the remote version" "$(cat "$W/caseF/f.txt" 2>/dev/null)" "remote-f"
+$MD map rm /CaseF >/dev/null 2>&1
+
 echo "[$PASS passed, $FAIL failed]"
 [ "$FAIL" = 0 ]

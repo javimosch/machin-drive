@@ -33,6 +33,31 @@ func sync_lpath(m, rel) (p) {
     return
 }
 
+// mkdir_p creates an absolute path piece by piece with the mkdir builtin —
+// never a shell. Remote names are attacker-controlled data: a quote or a
+// dollar sign in a folder name must be bytes in a path, nothing more.
+func mkdir_p(path) {
+    parts := split(path, "/")
+    acc := ""
+    for _, part := range parts {
+        if part == "" { continue }
+        acc = acc + "/" + part
+        x := mkdir(acc)
+        _ = x
+    }
+}
+
+// rel_unsafe — a ".." segment would escape the mapped root on either side.
+// The drive domain rejects them server-side, but sync never trusts that:
+// the scan is the only boundary where they can be caught before use.
+func rel_unsafe(rel) (bad) {
+    bad = 0
+    for _, p := range split(rel, "/") {
+        if p == ".." { bad = 1  return }
+    }
+    return
+}
+
 // local parent dirs for a rel path, made if missing — uploads do not need
 // this (drive mkdirs happen server-side per folder), downloads do
 func sync_ensure_dirs(m, rel) {
@@ -42,11 +67,54 @@ func sync_ensure_dirs(m, rel) {
     while i < len(parts) - 1 {
         if parts[i] != "" {
             acc = acc + "/" + parts[i]
-            x := system("mkdir -p '" + acc + "'")
+            x := mkdir(acc)
             _ = x
         }
         i = i + 1
     }
+}
+
+// sync_trash_local moves a local file into the trash instead of removing
+// or overwriting it — every displaced local byte stays recoverable under
+// drive_home()/trash/<unixtime>/<rel>. rename is tried first (atomic,
+// free); a cross-device failure falls back to copy and remove.
+func sync_trash_local(m, rel) {
+    lp := sync_lpath(m, rel)
+    kind, sz, mt := stat(lp)
+    if kind != 1 { return }
+    tp := drive_home() + "/trash/" + str(now()) + "/" + rel
+    parent, name := split_path(tp)
+    mkdir_p(parent)
+    if rename(lp, tp) != 0 {
+        data := read_file_bytes(lp)
+        if write_file_bytes(tp, data) < 0 { return }
+        rc := remove(lp)
+        _ = rc
+    }
+}
+
+// sync_conflict_keep_local renames the losing local copy aside under a
+// conflict name before the winner overwrites the main path — both versions
+// survive, and the next sync propagates the conflict copy like any file
+func sync_conflict_keep_local(m, rel) {
+    lp := sync_lpath(m, rel)
+    cp := sync_lpath(m, rel + ".conflict-" + str(now()))
+    rc := rename(lp, cp)
+    _ = rc
+}
+
+// sync_conflict_keep_remote preserves the losing remote copy under a
+// conflict name in the same drive folder before the upload replaces the
+// main path — download the bytes, upload them back under the new name
+func sync_conflict_keep_remote(cfg, m, rel) (err) {
+    err = ""
+    data, derr := drive_download(cfg, sync_rpath(m, rel))
+    if derr != "" { err = derr  return }
+    rp := sync_rpath(m, rel + ".conflict-" + str(now()))
+    parent, name := split_path(rp)
+    uerr := drive_upload(cfg, parent, name, data, "")
+    if uerr != "" { err = uerr  return }
+    return
 }
 
 // remote folders must exist before an upload lands in them — walk the rel
@@ -74,6 +142,10 @@ func sync_download_one(cfg, m, rel, rep) (out) {
     if err != "" { out.err = err  return out }
     sync_ensure_dirs(m, rel)
     lp := sync_lpath(m, rel)
+    // never overwrite in place: a displaced local copy moves to the trash
+    // first — down mode must not destroy local edits silently
+    kind, sz, mt := stat(lp)
+    if kind == 1 { sync_trash_local(m, rel) }
     if write_file_bytes(lp, data) < 0 { out.err = "could not write " + lp  return out }
     out.downloaded = out.downloaded + 1
     return
@@ -82,7 +154,13 @@ func sync_download_one(cfg, m, rel, rep) (out) {
 func sync_upload_one(cfg, m, rel, rep) (out) {
     out = rep
     lp := sync_lpath(m, rel)
+    // an unreadable file reads back as zero bytes — uploading that would
+    // replace good remote content with an empty file, so it is a typed
+    // error instead. a genuinely empty file has size 0 and passes.
+    kind, sz, mt := stat(lp)
+    if kind != 1 { out.err = "sync_local_unreadable:" + lp  return out }
     data := read_file_bytes(lp)
+    if sz > 0 && len(data) == 0 { out.err = "sync_local_unreadable:" + lp  return out }
     sync_ensure_remote_dirs(cfg, m, rel)
     rp := sync_rpath(m, rel)
     parent, name := split_path(rp)
@@ -111,6 +189,13 @@ func sync_upload_one(cfg, m, rel, rep) (out) {
 func sync_one(cfg, m) (rep) {
     rep = rep_new(m)
 
+    // a missing or unreadable local root is a stop, never a diff — scanning
+    // it as "empty" would read as a mass deletion and propagate the wipe
+    if is_dir(m.localpath) == false {
+        rep.err = "sync_local_root_missing:" + m.localpath
+        return
+    }
+
     rscan, rerr := walk_remote(cfg, m.drivepath, m.drivepath, "")
     if rerr != "" { rep.err = rerr  return }
     lscan := walk_local(m.localpath, "", "")
@@ -118,6 +203,28 @@ func sync_one(cfg, m) (rep) {
     rrels, rsigs := scan_split(rscan)
     lrels, lsigs := scan_split(lscan)
     oldr, oldl := load_snaps(m.drivepath)
+
+    // one side scanning empty while its snapshot was not means something
+    // outside sync emptied or unmounted it — stop and change nothing
+    // rather than propagate the wipe. a genuinely empty tree simply has
+    // an empty snapshot too, so legitimate emptiness never trips this.
+    if rscan == "" && oldr != "" {
+        rep.err = "sync_empty_scan_remote:" + m.drivepath
+        return
+    }
+    if lscan == "" && oldl != "" {
+        rep.err = "sync_empty_scan_local:" + m.localpath
+        return
+    }
+
+    // a ".." segment anywhere escapes the mapped root — refuse the whole
+    // run before a single byte moves
+    for _, x := range rrels {
+        if rel_unsafe(x) == 1 { rep.err = "sync_unsafe_path:" + x  return }
+    }
+    for _, x := range lrels {
+        if rel_unsafe(x) == 1 { rep.err = "sync_unsafe_path:" + x  return }
+    }
 
     // every path either side knows, once — union of the three sets
     all := []string{}
@@ -170,9 +277,12 @@ func sync_one(cfg, m) (rep) {
                     rep = sync_download_one(cfg, m, rel, rep)
                 }
             } else if inr == 0 && inl == 1 {
-                if delok == 1 {
-                    rc := remove(sync_lpath(m, rel))
-                    _ = rc
+                // a deletion propagates only when the snapshot proves the
+                // file existed on BOTH sides at last sync — anything else
+                // is just a file the drive never had, and down mode has
+                // no business touching it. no snapshot, no deletions.
+                if delok == 1 && hasr == 1 && hasl == 1 {
+                    sync_trash_local(m, rel)
                     rep.del_local = rep.del_local + 1
                 } else { rep.skipped = rep.skipped + 1 }
             }
@@ -186,7 +296,9 @@ func sync_one(cfg, m) (rep) {
                     rep = sync_upload_one(cfg, m, rel, rep)
                 }
             } else if inl == 0 && inr == 1 {
-                if delok == 1 {
+                // the mirror image: the snapshot must prove both sides
+                // had it before a local deletion may propagate upstream
+                if delok == 1 && hasr == 1 && hasl == 1 {
                     _, e := drive_op_rm(cfg, sync_rpath(m, rel))
                     if e == "" { rep.del_remote = rep.del_remote + 1 }
                 } else { rep.skipped = rep.skipped + 1 }
@@ -219,27 +331,37 @@ func sync_one(cfg, m) (rep) {
                         rep.conflicts = rep.conflicts + 1
                         ru := int(parse(iso_unix_str(rsig), 0))
                         lu := int(parse(split(lsig, ":")[1], 0))
+                        // newest wins the main path — but the loser is
+                        // never destroyed: it moves aside under a conflict
+                        // name on the side where it lived. first sync has
+                        // no snapshot to arbitrate, so this applies there
+                        // doubly.
                         if ru >= lu {
+                            sync_conflict_keep_local(m, rel)
                             rep = sync_download_one(cfg, m, rel, rep)
                         } else {
-                            rep = sync_upload_one(cfg, m, rel, rep)
+                            kerr := sync_conflict_keep_remote(cfg, m, rel)
+                            if kerr != "" { rep.err = kerr } else {
+                                rep = sync_upload_one(cfg, m, rel, rep)
+                            }
                         }
                     }
                 } else {
                     rep.skipped = rep.skipped + 1
                 }
             } else if inr == 1 && inl == 0 {
-                if lgone == 1 && delok == 1 {
-                    // deleted locally after last sync — propagate upstream
+                if lgone == 1 && hasr == 1 && delok == 1 {
+                    // proven on both sides at last sync, deleted locally
+                    // since — propagate upstream. anything weaker downloads
+                    // the file back instead of risking a phantom wipe.
                     _, e := drive_op_rm(cfg, sync_rpath(m, rel))
                     if e == "" { rep.del_remote = rep.del_remote + 1 }
                 } else {
                     rep = sync_download_one(cfg, m, rel, rep)
                 }
             } else if inr == 0 && inl == 1 {
-                if rgone == 1 && delok == 1 {
-                    rc := remove(sync_lpath(m, rel))
-                    _ = rc
+                if rgone == 1 && hasl == 1 && delok == 1 {
+                    sync_trash_local(m, rel)
                     rep.del_local = rep.del_local + 1
                 } else {
                     rep = sync_upload_one(cfg, m, rel, rep)
@@ -273,8 +395,12 @@ func iso_unix_str(sig) (s) {
 // sync_finish rewrites the store with a fresh snapshot of the synced
 // mapping, preserving everybody else's
 func sync_finish(cfg, maps, m) {
+    // a failed re-walk must never write an empty snapshot — empty reads
+    // as "everything was deleted" and the next run would propagate the
+    // phantom wipe. keeping the previous snapshot is strictly safer.
     rscan, rerr := walk_remote(cfg, m.drivepath, m.drivepath, "")
-    if rerr != "" { rscan = "" }
+    if rerr != "" { return }
+    if is_dir(m.localpath) == false { return }
     lscan := walk_local(m.localpath, "", "")
     keys := []string{}
     keys = append(keys, m.drivepath)
