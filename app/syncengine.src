@@ -193,25 +193,78 @@ func walk_remote(cfg, root, rpath, acc) (out, err) {
     return
 }
 
+// shq escapes a string for single-quoted shell use — the one shape of
+// escaping that is complete: every byte is literal inside single quotes,
+// and a quote itself becomes end-quote escaped-quote reopen-quote.
+func shq(s) (out) {
+    out = ""
+    i := 0
+    while i < len(s) {
+        c := substr(s, i, i + 1)
+        if c == "'" { out = out + "'" + "\\" + "''" } else { out = out + c }
+        i = i + 1
+    }
+    return
+}
+
+// dir_readable answers whether this process can list and enter the
+// directory. list_dir cannot say — it returns empty for an unreadable dir
+// exactly as for an empty one — so the disambiguation costs one shell
+// test, paid only when the listing was empty (a non-empty listing is
+// already proof). The path is single-quote escaped in full.
+func dir_readable(p) (ok) {
+    ok = 0
+    if system("test -r '" + shq(p) + "' -a -x '" + shq(p) + "'") == 0 { ok = 1 }
+    return
+}
+
 // walk_local mirrors the remote one over the filesystem — same triple
-// format, mtime in stat units. BFS is unnecessary here (no mkdir ordering
-// constraint); depth-first recursion is fine.
-func walk_local(root, relbase, acc) (out) {
+// format, mtime in stat units — and additionally collects the relative
+// directory list and refuses unreadable subtrees. An unreadable or
+// unmounted subfolder scans as empty, which reads as a mass deletion:
+// better a typed error that changes nothing than a propagated wipe.
+func walk_local(root, relbase, acc, dacc) (out, dirs, err) {
     out = acc
+    dirs = dacc
+    err = ""
     abs := root
     if relbase != "" { abs = root + "/" + relbase }
-    if is_dir(abs) == false { return }
-    for _, ent := range list_dir(abs) {
+    if is_dir(abs) == false {
+        err = "sync_subtree_unreadable:" + abs
+        return
+    }
+    ents := list_dir(abs)
+    if len(ents) == 0 && dir_readable(abs) == 0 {
+        err = "sync_subtree_unreadable:" + abs
+        return
+    }
+    if relbase != "" {
+        if dirs != "" { dirs = dirs + "\n" }
+        dirs = dirs + relbase
+    }
+    for _, ent := range ents {
         childrel := ent
         if relbase != "" { childrel = relbase + "/" + ent }
         kind, sz, mt := stat(abs + "/" + ent)
         if kind == 2 {
-            out = walk_local(root, childrel, out)
+            out, dirs, err = walk_local(root, childrel, out, dirs)
+            if err != "" { return }
         }
         if kind == 1 {
             if out != "" { out = out + "\n" }
             out = out + childrel + "\t" + str(sz) + "\t" + str(mt)
         }
+    }
+    return
+}
+
+// lines_have_prefix scans newline-joined lines for one starting with the
+// prefix — rel paths sit at line starts in scans and snapshots alike
+func lines_have_prefix(blob, prefix) (found) {
+    found = 0
+    if blob == "" { return }
+    for _, line := range split(blob, "\n") {
+        if has_prefix(line, prefix) { found = 1  return }
     }
     return
 }

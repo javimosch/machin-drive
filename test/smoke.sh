@@ -175,5 +175,38 @@ chk "F: overwritten local edit lands in trash" "$(cat "$W"/home/trash/*/f.txt 2>
 chk "F: main copy is the remote version" "$(cat "$W/caseF/f.txt" 2>/dev/null)" "remote-f"
 $MD map rm /CaseF >/dev/null 2>&1
 
+# G: an unreadable subfolder scans as empty — it must stop the run, not bin remote files
+mkdir -p "$W/caseG/sub"
+echo keep > "$W/caseG/sub/g.txt"
+echo sibling > "$W/caseG/sibling.txt"
+$MD mkdir /CaseG >/dev/null 2>&1
+$MD map add /CaseG "$W/caseG" --mode both --deletions on >/dev/null 2>&1
+$MD sync >/dev/null 2>&1
+chmod 000 "$W/caseG/sub"
+RG=$($MD sync 2>/dev/null)
+chk "G: unreadable subfolder is a typed error" "$(echo "$RG" | grep -c sync_subtree_unreadable)" "1"
+chk "G: remote files not binned" "$($MD ls /CaseG/sub 2>/dev/null | jqv "['count']")" "1"
+chmod 755 "$W/caseG/sub"
+$MD map rm /CaseG >/dev/null 2>&1
+
+# G2: a present-but-empty subfolder whose snapshot had files is the unmounted
+# signature — same stop. G3: deleting the folder ITSELF propagates normally.
+mkdir -p "$W/caseG2/sub"
+echo keep > "$W/caseG2/sub/g.txt"
+echo sibling > "$W/caseG2/sibling.txt"
+$MD mkdir /CaseG2 >/dev/null 2>&1
+$MD map add /CaseG2 "$W/caseG2" --mode both --deletions on >/dev/null 2>&1
+$MD sync >/dev/null 2>&1
+rm "$W/caseG2/sub/g.txt"
+RG2=$($MD sync 2>/dev/null)
+chk "G2: empty-present subfolder is a typed error" "$(echo "$RG2" | grep -c sync_subtree_empty)" "1"
+chk "G2: remote files not binned" "$($MD ls /CaseG2/sub 2>/dev/null | jqv "['count']")" "1"
+rm -rf "$W/caseG2/sub"
+RG3=$($MD sync 2>/dev/null)
+chk "G3: deleting the folder itself propagates" "$(echo "$RG3" | jqv "['reports'][0]['deleted_remote']")" "1"
+chk "G3: remote really lost the file" "$($MD ls /CaseG2/sub 2>/dev/null | jqv "['count']")" "0"
+chk "G3: sibling untouched" "$($MD ls /CaseG2 2>/dev/null | jqv "['count']")" "2"
+$MD map rm /CaseG2 >/dev/null 2>&1
+
 echo "[$PASS passed, $FAIL failed]"
 [ "$FAIL" = 0 ]

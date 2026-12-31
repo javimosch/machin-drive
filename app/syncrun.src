@@ -198,7 +198,8 @@ func sync_one(cfg, m) (rep) {
 
     rscan, rerr := walk_remote(cfg, m.drivepath, m.drivepath, "")
     if rerr != "" { rep.err = rerr  return }
-    lscan := walk_local(m.localpath, "", "")
+    lscan, ldirs, lerr := walk_local(m.localpath, "", "", "")
+    if lerr != "" { rep.err = lerr  return }
 
     rrels, rsigs := scan_split(rscan)
     lrels, lsigs := scan_split(lscan)
@@ -224,6 +225,19 @@ func sync_one(cfg, m) (rep) {
     }
     for _, x := range lrels {
         if rel_unsafe(x) == 1 { rep.err = "sync_unsafe_path:" + x  return }
+    }
+
+    // a subfolder that still exists but scans empty of files while the
+    // snapshot had files beneath it is the signature of an unmounted
+    // subtree — stop rather than propagate the phantom deletion. a folder
+    // the user genuinely emptied is indistinguishable and pays the same
+    // stop; deleting the folder itself propagates normally.
+    for _, d := range split(ldirs, "\n") {
+        if d == "" { continue }
+        if lines_have_prefix(lscan, d + "/") == 0 && lines_have_prefix(oldl, d + "/") == 1 {
+            rep.err = "sync_subtree_empty:" + d
+            return
+        }
     }
 
     // every path either side knows, once — union of the three sets
@@ -401,7 +415,8 @@ func sync_finish(cfg, maps, m) {
     rscan, rerr := walk_remote(cfg, m.drivepath, m.drivepath, "")
     if rerr != "" { return }
     if is_dir(m.localpath) == false { return }
-    lscan := walk_local(m.localpath, "", "")
+    lscan, ldirs, lerr := walk_local(m.localpath, "", "", "")
+    if lerr != "" { return }
     keys := []string{}
     keys = append(keys, m.drivepath)
     rs := []string{}
