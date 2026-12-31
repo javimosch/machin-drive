@@ -1,0 +1,78 @@
+// guihelp.src — the shortcuts cheatsheet. Pressing ? (or the titlebar
+// button) swaps the browser for this card; esc, ⌫ or ? again leaves.
+// The list is the contract: if a key is not here it does not exist, so
+// keep the two in sync or the help becomes a lie.
+
+func help_open() (r) {
+    r = state_int("help_open", 0)
+    return
+}
+
+func help_toggle() {
+    if state_int("help_open", 0) == 1 {
+        set_int("help_open", 0)
+    } else {
+        set_int("help_open", 1)
+    }
+    animate()
+}
+
+func help_row(keys, what) {
+    row()
+    fillw()
+    gap(12.0)
+        col()
+        size(150.0, 20.0)
+            text(keys, 12.5)
+            bold()
+            fg(C_ACCENT)
+        end()
+        text(what, 12.5)
+    end()
+}
+
+func help_screen() {
+    // esc, backspace or a second ? closes — same keys that leave a preview,
+    // so there is one habit for "go back" everywhere
+    if key(K_ESCAPE) { set_int("help_open", 0)  animate() }
+    if key(K_BACKSPACE) { set_int("help_open", 0)  animate() }
+    if shift() && key(56) { set_int("help_open", 0)  animate() }
+
+    col()
+    fill()
+    pad(16.0)
+    gap(10.0)
+        row()
+        fillw()
+        gap(10.0)
+            if button_ghost("back") { set_int("help_open", 0)  animate() }
+            text("Keyboard shortcuts", 16.0)
+            bold()
+            text("esc or backspace goes back", 11.0)
+            fg(C_MUTED)
+            spacer()
+        end()
+
+        col()
+        fillw()
+        padxy(14.0, 12.0)
+        radius(10.0)
+        bg(C_SURFACE)
+        border(1.0, C_BORDER)
+        gap(7.0)
+            help_row("↑ ↓ ← →", "move the selection — in cards, ↑↓ jump a whole row")
+            help_row("shift + arrows", "extend the selection, like shift+click one step at a time")
+            help_row("enter", "open — folder navigates, image or text previews, anything else downloads")
+            help_row("del", "ask to move the selection to the bin…")
+            help_row("enter (again)", "…confirm the bin move — nothing is ever one key away")
+            help_row("ctrl + d", "download the selection — a zip when several files")
+            help_row("ctrl + a", "select everything in the folder")
+            help_row("escape", "back out one layer — close the question, then clear the selection")
+            help_row("double-click", "the mouse's enter — open folders, preview files")
+            help_row("shift + click", "select a range;  ctrl + click toggles one row")
+        end()
+
+        text("Every key sleeps while you type in a field — naming a folder never touches your files.", 11.5)
+        fg(C_MUTED)
+    end()
+}

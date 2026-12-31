@@ -98,6 +98,8 @@ func preview_screen() {
             if button_ghost("back") { preview_close() }
             text(name, 16.0)
             bold()
+            text("esc or backspace goes back", 11.0)
+            fg(C_MUTED)
             spacer()
             if button_ghost("download") {
                 one := []string{}
@@ -107,6 +109,8 @@ func preview_screen() {
         end()
 
         if key(K_ESCAPE) { preview_close() }
+        if key(K_BACKSPACE) { preview_close() }
+        if key(K_DELETE) { preview_close() }
 
         errm := state_str("prev_err", "")
         if errm != "" {

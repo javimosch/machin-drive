@@ -328,6 +328,7 @@ func fit_name(name, max) (s) {
 func browser_screen() {
     if state_str("share_path", "") != "" { share_screen()  return }
     if state_str("prev_name", "") != "" { preview_screen()  return }
+    if help_open() == 1 { help_screen()  return }
     c := drive_load_config()
     browser_keys()
 
@@ -353,6 +354,7 @@ func browser_screen() {
             text("on " + srv, 12.0)
             fg(C_MUTED)
             spacer()
+            if button_ghost("? keys") { help_toggle() }
             if button_ghost("refresh") { g_ls_flight = 0  refresh_current() }
         end()
 
@@ -612,7 +614,7 @@ func browser_screen() {
                 bold()
                 if state_int("delconfirm", 0) == 1 {
                     text("move them to the bin?", 13.0)
-                    if button("yes, delete") {
+                    if button("yes, delete ⏎") {
                         set_int("delconfirm", 0)
                         delete_selected()
                     }
@@ -630,7 +632,7 @@ func browser_screen() {
                             e2 := r2.entries[i2]
                             if e2.path == fps[0] && e2.kind != "folder" {
                                 if preview_kind(e2.name) != "" && e2.size < PREVIEW_MAX_BYTES {
-                                    if button("preview") {
+                                    if button("preview ⏎") {
                                         sel_clear()
                                         preview_begin(e2.path, e2.name)
                                     }
@@ -638,7 +640,7 @@ func browser_screen() {
                             }
                             i2 = i2 + 1
                         }
-                        if button("download") {
+                        if button("download ^D") {
                             start_downloads(fps)
                         }
                         i3 := 0
@@ -654,14 +656,14 @@ func browser_screen() {
                         }
                     }
                     if len(fps) >= 2 {
-                        if button("download as zip") {
+                        if button("download as zip ^D") {
                             start_downloads(fps)
                         }
                     }
-                    if button_ghost("delete") {
+                    if button_ghost("delete (del)") {
                         set_int("delconfirm", 1)
                     }
-                    if button_ghost("clear") {
+                    if button_ghost("clear (esc)") {
                         sel_clear()
                     }
                 }
@@ -678,7 +680,7 @@ func browser_screen() {
             if state_str("entries_path", "") == state_str("path", "/") { nitems = len(er.entries) }
             if nitems == 1 { text("1 item", 11.5) } else { text(str(nitems) + " items", 11.5) }
             fg(C_MUTED)
-            text("— drop files anywhere to upload", 11.0)
+            text("· arrows move · shift+arrows select · enter open · del delete · ^D download · ? keys", 11.0)
             fg(C_MUTED)
             spacer()
             q := state_str("quota", "")

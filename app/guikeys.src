@@ -96,6 +96,13 @@ func browser_keys() {
     order := kb_order()
     if len(order) == 0 { return }
 
+    // ? opens the cheatsheet — shift+slash on the usual layouts; the
+    // titlebar button is the discoverable path, this is the fast one
+    if shift() && key(56) {
+        help_toggle()
+        return
+    }
+
     // escape: close the confirm, then clear the selection — one layer at a time
     if key(K_ESCAPE) {
         if state_int("delconfirm", 0) == 1 {

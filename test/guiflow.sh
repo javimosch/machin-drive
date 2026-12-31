@@ -158,6 +158,51 @@ print("text" if bright > 30 else "empty", bright)
 PY
 chk "text preview renders content" "$(cat "$W/txtresult" 2>/dev/null | awk '{print $1}')" "text"
 
+# --- 12. backspace leaves a preview: open notes.txt, prove text renders,
+# press backspace, prove the overlay is gone (same bright-pixel band probe)
+run prevback 500 --wait 50 --click 450 122 --click 450 122 --wait 60 --click 450 122 --click 450 122 --wait 150 --key backspace --wait 60 --shot "$W/prevback.ppm"
+python3 - "$W/prevback.ppm" > "$W/pbresult" <<'PY'
+import sys
+d = open(sys.argv[1], 'rb').read()
+end = d.index(b'255\n') + 4
+w, h = map(int, d.split(b'\n')[1].split())
+data = d[end:]
+# the listing's teal image glyph (x 24-52, img.png row) never appears inside
+# the preview overlay — teal is green far over red, unlike ink, paper or slate
+teal = 0
+for y in range(110, 260, 2):
+    for x in range(24, 54, 2):
+        o = (y * w + x) * 3
+        r, g, b = data[o], data[o+1], data[o+2]
+        if g - r > 60:
+            teal += 1
+print("closed" if teal > 3 else "stuck", teal)
+PY
+chk "backspace leaves the preview" "$(cat "$W/pbresult" 2>/dev/null | awk '{print $1}')" "closed"
+
+# --- 13. ? opens the cheatsheet: the surface card changes the center pixel
+run help 300 --wait 60 --key shift+/ --wait 40 --shot "$W/help.ppm"
+python3 - "$W/help.ppm" > "$W/helpresult" <<'PY'
+import sys
+d = open(sys.argv[1], 'rb').read()
+end = d.index(b'255\n') + 4
+w, h = map(int, d.split(b'\n')[1].split())
+data = d[end:]
+# the cheatsheet card is near-white surface (r>250); the browser behind it
+# is warm paper (r<=244). sample a grid over the card body — text pixels are
+# sparse, most samples land on the card itself
+hits = 0
+for y in range(150, 450, 20):
+    for x in range(300, 620, 20):
+        o = (y * w + x) * 3
+        if data[o] > 250:
+            hits += 1
+print("open" if hits > 20 else "closed", hits)
+PY
+chk "? opens the shortcuts cheatsheet" "$(cat "$W/helpresult" 2>/dev/null | awk '{print $1}')" "open"
+
+
+
 # --- 8. keyboard: down selects, return navigates, ctrl+a ctrl+d zips.
 # fresh fixtures, because earlier tests binned the root files
 rm -f "$W/dl"/drive-files-*.zip
